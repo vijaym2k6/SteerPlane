@@ -191,6 +191,7 @@ class GatewayPreflightResult:
     decision: str  # allow, blocked
     reason: str
     session: GatewaySession
+    code: str = ""  # why it was blocked, for status codes: "rate_limit" or ""
 
 
 class SessionTracker:
@@ -319,8 +320,13 @@ def persist_gateway_request(
     error: str | None = None,
     agent_name: str | None = None,
     max_cost_usd: float | None = None,
+    extra_metadata: dict | None = None,
 ) -> None:
-    """Write one proxied request to the database (step row + run/key totals)."""
+    """Write one proxied request to the database (step row + run/key totals).
+
+    ``extra_metadata`` is merged into the step's metadata (for example the
+    Claude Code subagent that sent the request, or prompt-cache token counts).
+    """
     total_tokens = input_tokens + output_tokens
     api_key = db.get(APIKey, api_key_id)
     run = db.get(Run, session.run_id)
@@ -354,6 +360,7 @@ def persist_gateway_request(
                 "output_tokens": output_tokens,
                 "session_id": session.session_id,
                 "session_explicit": session.explicit,
+                **(extra_metadata or {}),
             },
             timestamp=datetime.now(timezone.utc),
         )
@@ -572,7 +579,15 @@ class GatewayService:
         model: str,
         messages: list[dict],
         requested_session_id: str | None = None,
+        check_loop: bool = True,
     ) -> GatewayPreflightResult:
+        """Run every limit before a request goes upstream.
+
+        ``check_loop=False`` skips the whole-prompt repeat check. The Anthropic
+        Messages route uses it: a coding agent resends its growing history on
+        every turn, so whole prompts never repeat in a real loop, and the
+        identical body it resends after an error is a retry, not a loop.
+        """
         session = self.resolve_session(api_key, requested_session_id)
         run = self.get_run(session.run_id)
         if run and run.status == "terminated":
@@ -592,11 +607,12 @@ class GatewayService:
 
         ok, reason = self.check_rate_limit(api_key)
         if not ok:
-            return GatewayPreflightResult("blocked", reason, session)
+            return GatewayPreflightResult("blocked", reason, session, code="rate_limit")
 
-        ok, reason = self.check_loop(api_key, session, messages)
-        if not ok:
-            return GatewayPreflightResult("blocked", f"Loop detected: {reason}", session)
+        if check_loop:
+            ok, reason = self.check_loop(api_key, session, messages)
+            if not ok:
+                return GatewayPreflightResult("blocked", f"Loop detected: {reason}", session)
 
         return GatewayPreflightResult("allow", "", session)
 
@@ -655,6 +671,7 @@ class GatewayService:
         latency_ms: float,
         status: str = "completed",
         error: str | None = None,
+        extra_metadata: dict | None = None,
     ):
         step_number = self.record_usage(api_key, session, cost)
         persist_gateway_request(
@@ -671,6 +688,7 @@ class GatewayService:
             error,
             agent_name=f"gateway:{api_key.name}",
             max_cost_usd=api_key.max_cost_usd,
+            extra_metadata=extra_metadata,
         )
 
     def log_blocked_request(

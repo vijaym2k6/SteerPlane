@@ -163,6 +163,17 @@ async def chat_completions(request: Request, db: Session = Depends(get_db)):
         provider = _detect_provider(model)
         provider_url = _get_provider_url(provider)
 
+    if provider == "anthropic" and (body.get("tools") or body.get("functions")):
+        # This route translates only plain chat to Claude. Dropping the tools
+        # silently would leave an agent that thinks it called them.
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Tool calls aren't translated to Claude on /chat/completions. "
+                "Use /gateway/v1/messages (Anthropic format) for Claude with tools."
+            ),
+        )
+
     start_time = time.time()
 
     if provider == "anthropic":
@@ -577,17 +588,31 @@ async def _handle_streaming(
 
 
 @router.get("/models")
-async def list_models(request: Request, db: Session = Depends(get_db)):
-    """List available models and pricing."""
+async def list_models(
+    request: Request,
+    db: Session = Depends(get_db),
+    limit: int | None = None,
+    after_id: str | None = None,
+):
+    """List priced models, readable by OpenAI and Anthropic clients alike.
+
+    Each entry has the OpenAI fields (``id``, ``object``) and the Anthropic
+    ones (``type``, ``display_name``, ``created_at``), and the page carries
+    Anthropic's ``has_more`` / ``first_id`` / ``last_id``. Claude Code's model
+    discovery calls ``GET /v1/models?limit=1000`` with a 3-second timeout and
+    treats a redirect as failure, so this answers directly. The key may come in
+    ``Authorization: Bearer`` or ``x-api-key``.
+    """
     svc = GatewayService(db)
 
     auth_header = request.headers.get("Authorization", "")
-    sp_key = auth_header.replace("Bearer ", "").strip() if auth_header.startswith("Bearer ") else ""
-
-    if sp_key.startswith("sk_sp_"):
-        api_key = svc.validate_api_key(sp_key)
-        if not api_key:
-            raise HTTPException(status_code=401, detail="Invalid API key")
+    candidates = [
+        auth_header[7:].strip() if auth_header[:7].lower() == "bearer " else "",
+        request.headers.get("x-api-key", "").strip(),
+    ]
+    sp_key = next((value for value in candidates if value.startswith("sk_sp_")), "")
+    if sp_key and not svc.validate_api_key(sp_key):
+        raise HTTPException(status_code=401, detail="Invalid API key")
 
     models = []
     for model_id, pricing in MODEL_PRICING.items():
@@ -597,6 +622,11 @@ async def list_models(request: Request, db: Session = Depends(get_db)):
             {
                 "id": model_id,
                 "object": "model",
+                "type": "model",
+                "display_name": model_id,
+                # Release dates aren't tracked; Anthropic's API uses the epoch
+                # when a date is unknown.
+                "created_at": "1970-01-01T00:00:00Z",
                 "pricing": {
                     "input_per_1m": pricing["input"],
                     "output_per_1m": pricing["output"],
@@ -604,4 +634,17 @@ async def list_models(request: Request, db: Session = Depends(get_db)):
             }
         )
 
-    return {"object": "list", "data": models}
+    if after_id:
+        ids = [m["id"] for m in models]
+        models = models[ids.index(after_id) + 1 :] if after_id in ids else []
+    has_more = False
+    if limit is not None and limit >= 1 and len(models) > limit:
+        models, has_more = models[:limit], True
+
+    return {
+        "object": "list",
+        "data": models,
+        "has_more": has_more,
+        "first_id": models[0]["id"] if models else None,
+        "last_id": models[-1]["id"] if models else None,
+    }
