@@ -20,6 +20,7 @@ from ..models.api_key import APIKey, hash_api_key
 from ..models.run import Run
 from ..models.step import Step
 from .state_store import StateStore, build_state_store
+from .usage_cost import TokenUsage, token_cost, usage_cost
 
 
 def format_usd_limit(limit: float) -> str:
@@ -43,12 +44,20 @@ _SESSION_ID_ALLOWED = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0
 
 
 def calculate_cost(model: str, input_tokens: int, output_tokens: int) -> float:
-    """Calculate cost in USD from token counts. Pricing is per 1M tokens."""
-    pricing = MODEL_PRICING.get(model, MODEL_PRICING["default"])
-    cost = (input_tokens * pricing["input"] / 1_000_000) + (
-        output_tokens * pricing["output"] / 1_000_000
-    )
-    return round(cost, 8)
+    """Calculate cost in USD from token counts. Pricing is per 1M tokens.
+
+    ``model`` must already be resolved with ``normalize_model_name``.
+    """
+    return token_cost(MODEL_PRICING, model, input_tokens, output_tokens)
+
+
+def cost_for_usage(model: str, usage: TokenUsage) -> float:
+    """USD cost of one call from its full usage: prompt-cache reads and writes,
+    fast mode, long-context prices and US-only inference (see usage_cost.py).
+
+    ``model`` must already be resolved with ``normalize_model_name``.
+    """
+    return usage_cost(MODEL_PRICING, model, usage)
 
 
 def normalize_model_name(model: str) -> str:
@@ -56,11 +65,18 @@ def normalize_model_name(model: str) -> str:
     normalized = model.lower().strip()
     prefixes = sorted(MODEL_PRICING, key=len, reverse=True)
     # A routed name such as "openai/gpt-4o-mini" is priced by its last segment.
-    for name in (normalized, normalized.rsplit("/", 1)[-1]):
+    # Routers also write version dots where the table uses dashes
+    # ("anthropic/claude-opus-4.8" is "claude-opus-4-8"), so that spelling is
+    # tried too, and the longest (most specific) match wins.
+    last = normalized.rsplit("/", 1)[-1]
+    best = ""
+    for name in (normalized, last, last.replace(".", "-")):
         for prefix in prefixes:
             if prefix != "default" and name.startswith(prefix):
-                return prefix
-    return normalized
+                if len(prefix) > len(best):
+                    best = prefix
+                break
+    return best or normalized
 
 
 def normalize_session_id(session_id: str | None) -> str:

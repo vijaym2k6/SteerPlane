@@ -19,10 +19,13 @@ from ..services.gateway_service import (
     GatewaySession,
     MODEL_PRICING,
     calculate_cost,
+    cost_for_usage,
     format_usd_limit,
     normalize_model_name,
     persist_gateway_request,
 )
+from ..services.stream_usage import AnthropicStreamUsage
+from ..services.usage_cost import anthropic_usage
 
 
 router = APIRouter(prefix="/gateway/v1", tags=["Gateway"])
@@ -287,10 +290,13 @@ async def chat_completions(request: Request, db: Session = Depends(get_db)):
 
     response_data = resp.json()
 
+    call_usage = None
     if provider == "anthropic":
-        usage = response_data.get("usage", {})
-        input_tokens = usage.get("input_tokens", 0)
-        output_tokens = usage.get("output_tokens", 0)
+        # input_tokens excludes prompt-cache reads and writes; they are priced
+        # separately and counted in the input total (usage_cost.py).
+        call_usage = anthropic_usage(response_data.get("usage"))
+        input_tokens = call_usage.prompt_tokens if call_usage else 0
+        output_tokens = call_usage.output_tokens if call_usage else 0
 
         content_text = ""
         for block in response_data.get("content", []):
@@ -320,7 +326,10 @@ async def chat_completions(request: Request, db: Session = Depends(get_db)):
         output_tokens = usage.get("completion_tokens", 0)
 
     normalized_model = normalize_model_name(model)
-    cost = calculate_cost(normalized_model, input_tokens, output_tokens)
+    if call_usage is not None:
+        cost = cost_for_usage(normalized_model, call_usage)
+    else:
+        cost = calculate_cost(normalized_model, input_tokens, output_tokens)
 
     # Limits see this request now; the database row is written after the response.
     step_number = svc.record_usage(api_key, session, cost)
@@ -422,6 +431,7 @@ async def _handle_streaming(
         "terminated_mid_stream": False,
         "chunks_forwarded": 0,
     }
+    anthropic_meter = AnthropicStreamUsage() if provider == "anthropic" else None
 
     # Pre-compute cost ceiling for mid-stream check
     cost_limit = svc.get_session_cost_limit(api_key, session)
@@ -441,24 +451,12 @@ async def _handle_streaming(
                 if provider == "anthropic":
                     if line.startswith("data: "):
                         try:
-                            chunk = _json.loads(line[6:])
-                            msg_type = chunk.get("type", "")
-                            if msg_type == "message_start":
-                                usage = chunk.get("message", {}).get("usage", {})
-                                stream_state["input_tokens"] = usage.get(
-                                    "input_tokens", stream_state["input_tokens"]
-                                )
-                                stream_state["output_tokens"] = usage.get(
-                                    "output_tokens", stream_state["output_tokens"]
-                                )
-                            elif msg_type == "message_delta":
-                                # Anthropic reports cumulative output_tokens here.
-                                usage = chunk.get("usage", {})
-                                stream_state["output_tokens"] = usage.get(
-                                    "output_tokens", stream_state["output_tokens"]
-                                )
-                        except (ValueError, KeyError):
+                            anthropic_meter.observe(_json.loads(line[6:]))
+                        except ValueError:
                             pass
+                        current = anthropic_meter.usage
+                        stream_state["input_tokens"] = current.prompt_tokens
+                        stream_state["output_tokens"] = current.output_tokens
                     # `event:` lines carry no usable usage payload; forward as-is.
                 else:
                     # --- OpenAI SSE format ---
@@ -494,11 +492,14 @@ async def _handle_streaming(
 
                 # --- Mid-stream cost enforcement ---
                 normalized = normalize_model_name(model)
-                running_cost = calculate_cost(
-                    normalized,
-                    stream_state["input_tokens"],
-                    stream_state["output_tokens"],
-                )
+                if anthropic_meter is not None:
+                    running_cost = cost_for_usage(normalized, anthropic_meter.usage)
+                else:
+                    running_cost = calculate_cost(
+                        normalized,
+                        stream_state["input_tokens"],
+                        stream_state["output_tokens"],
+                    )
                 total_session_cost = session_cost_before + running_cost
 
                 if cost_limit and total_session_cost >= cost_limit:
@@ -529,11 +530,14 @@ async def _handle_streaming(
             # that spend must still count against the limit.
             latency_ms = (time.time() - start_time) * 1000
             normalized = normalize_model_name(model)
-            cost = calculate_cost(
-                normalized,
-                stream_state["input_tokens"],
-                stream_state["output_tokens"],
-            )
+            if anthropic_meter is not None:
+                cost = cost_for_usage(normalized, anthropic_meter.usage)
+            else:
+                cost = calculate_cost(
+                    normalized,
+                    stream_state["input_tokens"],
+                    stream_state["output_tokens"],
+                )
             status = "terminated" if stream_state["terminated_mid_stream"] else None
             error_msg = (
                 "Mid-stream cost ceiling exceeded"
