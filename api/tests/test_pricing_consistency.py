@@ -91,3 +91,36 @@ def test_gateway_prices_a_routed_model_name_by_its_last_segment():
     assert normalize_model_name("openai/gpt-4o-mini") == "gpt-4o-mini"
     assert normalize_model_name("gpt-4o-mini-2024-07-18") == "gpt-4o-mini"
     assert normalize_model_name("not-a-real-model") == "not-a-real-model"
+
+
+# --------------------------------------------------------------------------- #
+# Shared cost code (usage_cost.py): one file, two copies.
+# --------------------------------------------------------------------------- #
+
+_SDK_COST = _REPO_ROOT / "sdk" / "steerplane" / "usage_cost.py"
+_API_COST = _REPO_ROOT / "api" / "app" / "services" / "usage_cost.py"
+
+
+def test_sdk_and_api_cost_code_is_byte_identical():
+    assert _SDK_COST.read_bytes().replace(b"\r\n", b"\n") == _API_COST.read_bytes().replace(
+        b"\r\n", b"\n"
+    ), "sdk/steerplane/usage_cost.py and api/app/services/usage_cost.py differ"
+
+
+def test_gateway_prices_prompt_cache_tokens():
+    from api.app.services.gateway_service import cost_for_usage, normalize_model_name
+    from api.app.services.usage_cost import TokenUsage
+
+    # Sonnet 5.5, worked by hand: 1,000 x 2 + 2,000 x 2 x 1.25 + 1,000 x 2 x 2
+    # + 10,000 x 2 x 0.05 + 500 x 10 = 17,000 / 1M.
+    usage = TokenUsage(
+        input_tokens=1_000,
+        cache_write_5m_tokens=2_000,
+        cache_write_1h_tokens=1_000,
+        cache_read_tokens=10_000,
+        output_tokens=500,
+    )
+    assert cost_for_usage(normalize_model_name("claude-sonnet-5-5"), usage) == pytest.approx(0.017)
+    # A dated or routed name resolves to the same row.
+    assert normalize_model_name("anthropic/claude-sonnet-5.5") == "claude-sonnet-5-5"
+    assert normalize_model_name("claude-fable-5-2-20261101") == "claude-fable-5-2"

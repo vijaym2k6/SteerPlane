@@ -157,3 +157,32 @@ def list_runs(
         limit=limit,
         offset=offset,
     )
+
+
+@router.get("/sdk/policy")
+def sdk_policy(
+    db: Session = Depends(get_db),
+    auth: RunAuthContext = Depends(resolve_run_auth),
+):
+    """Active policies for SDK runs.
+
+    The SDK fetches these when a run starts and checks every action against each
+    policy on its own, the same way ``POST /policies/{id}/evaluate`` does. Policies
+    are server-wide: every key and every run gets the same active set.
+    """
+    from ..services.policy_service import PolicyService
+
+    policies, _total = PolicyService(db).list_policies(active_only=True, limit=500, offset=0)
+    return {
+        "policies": [
+            {
+                "id": p.id,
+                "name": p.name,
+                "allowed_actions": p.allowed_actions or [],
+                "denied_actions": p.denied_actions or [],
+                "rate_limits": p.rate_limits or [],
+                "require_approval": p.require_approval or [],
+            }
+            for p in policies
+        ]
+    }

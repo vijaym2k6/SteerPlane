@@ -270,7 +270,7 @@ policy:
 
 **Merge order:** explicit decorator arguments, then `.steerplane.yml`, then built-in defaults. The file is found by walking up from the current directory.
 
-**Current limits:** `policy.rate_limits` in this file is not applied yet; pass `rate_limits=` to `@guard`. `SteerPlane.run()` and the TypeScript SDK don't read this file.
+With `@guard`, the `policy:` section (`denied_actions`, `allowed_actions`, `rate_limits`, `require_approval`) applies to every reported step. `SteerPlane.run()` and the TypeScript SDK don't read this file.
 
 ---
 
@@ -404,11 +404,25 @@ for chunk in stream:
 
 **During a streamed reply:** the gateway cuts the stream when the estimated session cost reaches the limit. While streaming, output tokens are estimated from the text length, so the cut is approximate.
 
+**Claude through this OpenAI route:** for `claude-*` model names the gateway converts the request to Anthropic's format and the reply back to OpenAI's. That covers system prompts, images, tools, `tool_choice`, tool calls and tool results, and streamed replies arrive as normal OpenAI chunks, so an OpenAI client's tool loop works unchanged. Pricing includes Claude's prompt-cache tokens.
+
 **Not covered by the gateway in this repository:**
-- Action rules. It does not apply allow or deny lists to tool calls, and it does not use policies saved in the dashboard.
+- Action rules. It does not apply allow or deny lists to tool calls, and it does not use policies saved in the dashboard (the SDKs do, see [Policy Engine](#policy-engine)).
 - Bypass. In this setup your agent holds the provider key, so it could also call the provider directly. The gateway only controls what is sent through it.
-- Claude models. For `claude-*` names the gateway converts text messages to Anthropic's format. Tool calls are not translated, and streamed replies come back in Anthropic's event format, not OpenAI's.
 - Several workers. Session and loop state is kept in memory, so run one API worker.
+
+### Claude Code and the Anthropic SDKs
+
+The gateway also speaks Anthropic's own format at `/gateway/v1/messages` (plus `count_tokens` and `/models`), so Claude Code and the Anthropic SDKs can run through it without code changes:
+
+```bash
+export ANTHROPIC_BASE_URL=http://localhost:8000/gateway
+export ANTHROPIC_AUTH_TOKEN=sk_sp_your_steerplane_key
+export ANTHROPIC_CUSTOM_HEADERS="X-LLM-API-Key: sk-ant-your-anthropic-key"
+claude
+```
+
+The request body and `anthropic-*` headers go to Anthropic unchanged, and streams are relayed event by event. The key's model rules, session cost limit, monthly budget and requests per minute are checked before each call, and a stream is stopped with an Anthropic error event when the session cost reaches the limit. The repeated-prompt check does not run on this route, because Claude Code resends the same body when it retries. Tool calls are not checked here either.
 
 ---
 
@@ -448,9 +462,13 @@ Deny List → Allow List → Rate Limits → Approval callback
 | **Rate limits** | Sliding-window count per pattern |
 | **Approval callback** | For `require_approval` patterns, your own function returns yes or no |
 
-Rules are matched against the **action name** you report, not against its arguments. They take effect when you pass them in code (or `denied_actions`, `allowed_actions` and `require_approval` from `.steerplane.yml` with `@guard`).
+Rules are matched against the **action name** you report, not against its arguments. They come from three places, and all of them apply:
 
-The dashboard and REST API can also save policies and test one action with `POST /policies/{id}/evaluate`. **Saved policies are not sent to SDK runs or the gateway automatically.**
+- rules you pass in code
+- the `policy:` section of `.steerplane.yml` (with `@guard`)
+- **policies saved in the dashboard or REST API.** When a run starts, the Python and TypeScript SDKs load every active saved policy from `GET /sdk/policy` and check each reported step against it. A step refused by a saved policy names it, e.g. `deny:delete_* (server policy 'no-deletes')`. For a saved `require_approval` rule, pass `approval_callback` (Python) or `policy.approvalCallback` (TypeScript) in code.
+
+If the API can't be reached when the run starts, the run continues with the rules from code and the file. You can test one action against a saved policy with `POST /policies/{id}/evaluate`. The gateway does not apply action rules.
 
 ---
 
@@ -595,7 +613,7 @@ MIT — see [LICENSE](LICENSE) for details.
 
 <p align="center">
   <img src="assets/logo.jpg" alt="SteerPlane" width="48" /><br>
-  <b>SteerPlane v1.1.5</b><br>
+  <b>SteerPlane v1.2.0</b><br>
   <a href="https://www.steerplane.com">steerplane.com</a> · <a href="PATENTS.md">Patent Published, pending</a><br>
   <em>"Ship agents. Not incidents."</em>
 </p>

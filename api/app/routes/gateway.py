@@ -2,12 +2,15 @@
 OpenAI-compatible gateway routes.
 """
 
+import json
+import logging
 import time
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
 
 from ..config import settings
 from ..db.database import get_db
@@ -16,12 +19,50 @@ from ..services.gateway_service import (
     GatewaySession,
     MODEL_PRICING,
     calculate_cost,
+    cost_for_usage,
     format_usd_limit,
     normalize_model_name,
+    persist_gateway_request,
 )
+from ..services.anthropic_translate import (
+    StreamTranslator,
+    TranslationError,
+    anthropic_to_openai,
+    openai_to_anthropic,
+)
+from ..services.stream_usage import AnthropicStreamUsage
+from ..services.usage_cost import anthropic_usage
 
 
 router = APIRouter(prefix="/gateway/v1", tags=["Gateway"])
+logger = logging.getLogger("steerplane.gateway")
+
+UPSTREAM_TIMEOUT_SEC = 120.0
+
+
+def build_upstream_client() -> httpx.AsyncClient:
+    """The pooled client the app opens at startup and shares across gateway calls."""
+    return httpx.AsyncClient(
+        timeout=UPSTREAM_TIMEOUT_SEC,
+        limits=httpx.Limits(
+            max_connections=200, max_keepalive_connections=100, keepalive_expiry=60.0
+        ),
+    )
+
+
+def _persist_after_response(bind, *args, **kwargs) -> None:
+    """Write the request to the database after the response has been sent.
+
+    Enforcement counters were already updated before the response, so a slow
+    or failed write never lets a request past a limit; it only delays or loses
+    the dashboard row.
+    """
+    try:
+        with Session(bind=bind, autoflush=False) as db:
+            persist_gateway_request(db, *args, **kwargs)
+    except Exception:  # pragma: no cover - logged, never raised to the client
+        logger.exception("gateway: failed to persist request telemetry")
+
 
 PROVIDER_URLS = {
     "openai": "https://api.openai.com/v1",
@@ -70,10 +111,13 @@ async def chat_completions(request: Request, db: Session = Depends(get_db)):
     if not api_key:
         raise HTTPException(status_code=401, detail="Invalid or inactive API key")
 
+    raw_body = await request.body()
     try:
-        body = await request.json()
+        body = json.loads(raw_body)
     except Exception as exc:
         raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
 
     model = body.get("model", "gpt-4o")
     messages = body.get("messages", [])
@@ -134,28 +178,14 @@ async def chat_completions(request: Request, db: Session = Depends(get_db)):
             "Content-Type": "application/json",
         }
 
-        system_msg = None
-        anthropic_messages = []
-        for msg in messages:
-            if msg.get("role") == "system":
-                system_msg = msg.get("content", "")
-            else:
-                anthropic_messages.append(
-                    {
-                        "role": msg["role"],
-                        "content": msg.get("content", ""),
-                    }
-                )
-
-        proxy_body = {
-            "model": model,
-            "messages": anthropic_messages,
-            "max_tokens": body.get("max_tokens", 4096),
-        }
-        if system_msg:
-            proxy_body["system"] = system_msg
-        if body.get("temperature") is not None:
-            proxy_body["temperature"] = body["temperature"]
+        # Messages, system prompt, tools, tool calls and tool results are all
+        # translated, so an OpenAI client's tool loop works against Claude.
+        try:
+            proxy_body = openai_to_anthropic(body, model)
+        except TranslationError as exc:
+            raise HTTPException(
+                status_code=400, detail=f"Can't send this to Claude: {exc}"
+            ) from exc
 
         target_url = f"{provider_url}/v1/messages"
     else:
@@ -166,12 +196,19 @@ async def chat_completions(request: Request, db: Session = Depends(get_db)):
         target_url = f"{provider_url}/chat/completions"
         proxy_body = body
 
+    # The app's pooled client when it is running with its lifespan; a one-off
+    # client otherwise (e.g. a TestClient used without `with`).
+    client = getattr(request.app.state, "upstream_client", None)
+    owns_client = client is None
+    if owns_client:
+        client = httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT_SEC)
+
     try:
         if is_streaming:
-            # Not `async with`: the stream outlives this call, and closing the client
-            # on return would cut it before the first chunk. _handle_streaming owns it.
+            # The stream outlives this call, so _handle_streaming decides when a
+            # one-off client may close: after the last chunk, never before.
             return await _handle_streaming(
-                client=httpx.AsyncClient(timeout=120.0),
+                client=client,
                 target_url=target_url,
                 headers=forward_headers,
                 body=proxy_body,
@@ -181,13 +218,19 @@ async def chat_completions(request: Request, db: Session = Depends(get_db)):
                 model=model,
                 start_time=start_time,
                 provider=provider,
+                owns_client=owns_client,
+                include_usage=bool((body.get("stream_options") or {}).get("include_usage")),
             )
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            resp = await client.post(
-                target_url,
-                headers=forward_headers,
-                json=proxy_body,
-            )
+        try:
+            if provider == "anthropic":
+                resp = await client.post(target_url, headers=forward_headers, json=proxy_body)
+            else:
+                # The OpenAI body is forwarded unchanged: send the bytes we received
+                # instead of re-encoding them.
+                resp = await client.post(target_url, headers=forward_headers, content=raw_body)
+        finally:
+            if owns_client:
+                await client.aclose()
     except httpx.TimeoutException as exc:
         svc.log_request(
             api_key,
@@ -240,41 +283,42 @@ async def chat_completions(request: Request, db: Session = Depends(get_db)):
 
     response_data = resp.json()
 
+    call_usage = None
     if provider == "anthropic":
-        usage = response_data.get("usage", {})
-        input_tokens = usage.get("input_tokens", 0)
-        output_tokens = usage.get("output_tokens", 0)
+        # input_tokens excludes prompt-cache reads and writes; they are priced
+        # separately and counted in the input total (usage_cost.py).
+        call_usage = anthropic_usage(response_data.get("usage"))
+        input_tokens = call_usage.prompt_tokens if call_usage else 0
+        output_tokens = call_usage.output_tokens if call_usage else 0
 
-        content_text = ""
-        for block in response_data.get("content", []):
-            if block.get("type") == "text":
-                content_text += block.get("text", "")
-
-        response_data = {
-            "id": response_data.get("id", ""),
-            "object": "chat.completion",
-            "model": response_data.get("model", model),
-            "choices": [
-                {
-                    "index": 0,
-                    "message": {"role": "assistant", "content": content_text},
-                    "finish_reason": response_data.get("stop_reason", "stop"),
-                }
-            ],
-            "usage": {
-                "prompt_tokens": input_tokens,
-                "completion_tokens": output_tokens,
-                "total_tokens": input_tokens + output_tokens,
-            },
-        }
+        response_data = anthropic_to_openai(response_data, model, input_tokens, output_tokens)
     else:
         usage = response_data.get("usage", {})
         input_tokens = usage.get("prompt_tokens", 0)
         output_tokens = usage.get("completion_tokens", 0)
 
     normalized_model = normalize_model_name(model)
-    cost = calculate_cost(normalized_model, input_tokens, output_tokens)
-    svc.log_request(api_key, session, model, input_tokens, output_tokens, cost, latency_ms)
+    if call_usage is not None:
+        cost = cost_for_usage(normalized_model, call_usage)
+    else:
+        cost = calculate_cost(normalized_model, input_tokens, output_tokens)
+
+    # Limits see this request now; the database row is written after the response.
+    step_number = svc.record_usage(api_key, session, cost)
+    persist = BackgroundTask(
+        _persist_after_response,
+        db.get_bind(),
+        api_key.id,
+        session,
+        model,
+        input_tokens,
+        output_tokens,
+        cost,
+        latency_ms,
+        step_number,
+        agent_name=f"gateway:{api_key.name}",
+        max_cost_usd=api_key.max_cost_usd,
+    )
 
     session_cost = svc.get_session_cost(session)
     response_data["steerplane"] = {
@@ -283,7 +327,7 @@ async def chat_completions(request: Request, db: Session = Depends(get_db)):
         "cost_limit_usd": svc.get_session_cost_limit(api_key, session),
         "monthly_cost_usd": svc.get_monthly_cost(api_key),
         "monthly_cost_limit_usd": api_key.max_cost_monthly,
-        "request_number": api_key.total_requests,
+        "request_number": (api_key.total_requests or 0) + 1,
         "session_id": session.session_id,
     }
 
@@ -293,6 +337,7 @@ async def chat_completions(request: Request, db: Session = Depends(get_db)):
             "X-SteerPlane-Session-ID": session.session_id,
             "X-SteerPlane-Session-Cost": str(session_cost),
         },
+        background=persist,
     )
 
 
@@ -307,6 +352,8 @@ async def _handle_streaming(
     model: str,
     start_time: float,
     provider: str = "openai",
+    owns_client: bool = True,
+    include_usage: bool = False,
 ):
     """
     Handle streaming LLM responses with real-time chunk forwarding.
@@ -316,7 +363,8 @@ async def _handle_streaming(
     - Token counts are accumulated during the stream
     - If cost ceiling is exceeded mid-stream, the stream is killed and a
       termination event is injected
-    - Works with both OpenAI (data: {...}) and Anthropic (content_block_delta) formats
+    - Works with OpenAI and Anthropic upstreams; Claude's events are converted
+      to OpenAI ``chat.completion.chunk`` lines for the client
     """
     import json as _json
 
@@ -335,13 +383,15 @@ async def _handle_streaming(
     try:
         resp = await client.send(req, stream=True)
     except BaseException:
-        await client.aclose()
+        if owns_client:
+            await client.aclose()
         raise
 
     if resp.status_code != 200:
         content = await resp.aread()
         await resp.aclose()
-        await client.aclose()
+        if owns_client:
+            await client.aclose()
         return JSONResponse(
             status_code=resp.status_code,
             content={"error": content.decode()},
@@ -355,6 +405,8 @@ async def _handle_streaming(
         "terminated_mid_stream": False,
         "chunks_forwarded": 0,
     }
+    anthropic_meter = AnthropicStreamUsage() if provider == "anthropic" else None
+    translator = StreamTranslator(model, include_usage) if provider == "anthropic" else None
 
     # Pre-compute cost ceiling for mid-stream check
     cost_limit = svc.get_session_cost_limit(api_key, session)
@@ -371,28 +423,24 @@ async def _handle_streaming(
                 # check must come before the `data:` check — otherwise Anthropic
                 # chunks fall into the OpenAI parser, usage is never extracted,
                 # and the mid-stream cost kill (below) can never fire for Claude.
+                out_lines = [line]
                 if provider == "anthropic":
+                    # `event:` lines are dropped: the client gets OpenAI chunks.
+                    out_lines = []
                     if line.startswith("data: "):
                         try:
-                            chunk = _json.loads(line[6:])
-                            msg_type = chunk.get("type", "")
-                            if msg_type == "message_start":
-                                usage = chunk.get("message", {}).get("usage", {})
-                                stream_state["input_tokens"] = usage.get(
-                                    "input_tokens", stream_state["input_tokens"]
-                                )
-                                stream_state["output_tokens"] = usage.get(
-                                    "output_tokens", stream_state["output_tokens"]
-                                )
-                            elif msg_type == "message_delta":
-                                # Anthropic reports cumulative output_tokens here.
-                                usage = chunk.get("usage", {})
-                                stream_state["output_tokens"] = usage.get(
-                                    "output_tokens", stream_state["output_tokens"]
-                                )
-                        except (ValueError, KeyError):
-                            pass
-                    # `event:` lines carry no usable usage payload; forward as-is.
+                            event = _json.loads(line[6:])
+                        except ValueError:
+                            event = None
+                        if isinstance(event, dict):
+                            anthropic_meter.observe(event)
+                            current = anthropic_meter.usage
+                            stream_state["input_tokens"] = current.prompt_tokens
+                            stream_state["output_tokens"] = current.output_tokens
+                            out_lines = [
+                                f"data: {_json.dumps(c)}"
+                                for c in translator.feed(event, anthropic_meter.usage)
+                            ]
                 else:
                     # --- OpenAI SSE format ---
                     if line.startswith("data: "):
@@ -427,11 +475,14 @@ async def _handle_streaming(
 
                 # --- Mid-stream cost enforcement ---
                 normalized = normalize_model_name(model)
-                running_cost = calculate_cost(
-                    normalized,
-                    stream_state["input_tokens"],
-                    stream_state["output_tokens"],
-                )
+                if anthropic_meter is not None:
+                    running_cost = cost_for_usage(normalized, anthropic_meter.usage)
+                else:
+                    running_cost = calculate_cost(
+                        normalized,
+                        stream_state["input_tokens"],
+                        stream_state["output_tokens"],
+                    )
                 total_session_cost = session_cost_before + running_cost
 
                 if cost_limit and total_session_cost >= cost_limit:
@@ -453,8 +504,12 @@ async def _handle_streaming(
                     break
 
                 # Forward the chunk immediately
-                stream_state["chunks_forwarded"] += 1
-                yield f"{line}\n\n"
+                for out in out_lines:
+                    stream_state["chunks_forwarded"] += 1
+                    yield f"{out}\n\n"
+
+            if translator is not None and not stream_state["terminated_mid_stream"]:
+                yield "data: [DONE]\n\n"
 
         finally:
             # Log the completed (or terminated) stream. Before the awaits below: a
@@ -462,11 +517,14 @@ async def _handle_streaming(
             # that spend must still count against the limit.
             latency_ms = (time.time() - start_time) * 1000
             normalized = normalize_model_name(model)
-            cost = calculate_cost(
-                normalized,
-                stream_state["input_tokens"],
-                stream_state["output_tokens"],
-            )
+            if anthropic_meter is not None:
+                cost = cost_for_usage(normalized, anthropic_meter.usage)
+            else:
+                cost = calculate_cost(
+                    normalized,
+                    stream_state["input_tokens"],
+                    stream_state["output_tokens"],
+                )
             status = "terminated" if stream_state["terminated_mid_stream"] else None
             error_msg = (
                 "Mid-stream cost ceiling exceeded"
@@ -489,7 +547,8 @@ async def _handle_streaming(
             try:
                 await resp.aclose()
             finally:
-                await client.aclose()
+                if owns_client:
+                    await client.aclose()
 
     return StreamingResponse(
         stream_generator(),
@@ -505,17 +564,31 @@ async def _handle_streaming(
 
 
 @router.get("/models")
-async def list_models(request: Request, db: Session = Depends(get_db)):
-    """List available models and pricing."""
+async def list_models(
+    request: Request,
+    db: Session = Depends(get_db),
+    limit: int | None = None,
+    after_id: str | None = None,
+):
+    """List priced models, readable by OpenAI and Anthropic clients alike.
+
+    Each entry has the OpenAI fields (``id``, ``object``) and the Anthropic
+    ones (``type``, ``display_name``, ``created_at``), and the page carries
+    Anthropic's ``has_more`` / ``first_id`` / ``last_id``. Claude Code's model
+    discovery calls ``GET /v1/models?limit=1000`` with a 3-second timeout and
+    treats a redirect as failure, so this answers directly. The key may come in
+    ``Authorization: Bearer`` or ``x-api-key``.
+    """
     svc = GatewayService(db)
 
     auth_header = request.headers.get("Authorization", "")
-    sp_key = auth_header.replace("Bearer ", "").strip() if auth_header.startswith("Bearer ") else ""
-
-    if sp_key.startswith("sk_sp_"):
-        api_key = svc.validate_api_key(sp_key)
-        if not api_key:
-            raise HTTPException(status_code=401, detail="Invalid API key")
+    candidates = [
+        auth_header[7:].strip() if auth_header[:7].lower() == "bearer " else "",
+        request.headers.get("x-api-key", "").strip(),
+    ]
+    sp_key = next((value for value in candidates if value.startswith("sk_sp_")), "")
+    if sp_key and not svc.validate_api_key(sp_key):
+        raise HTTPException(status_code=401, detail="Invalid API key")
 
     models = []
     for model_id, pricing in MODEL_PRICING.items():
@@ -525,6 +598,11 @@ async def list_models(request: Request, db: Session = Depends(get_db)):
             {
                 "id": model_id,
                 "object": "model",
+                "type": "model",
+                "display_name": model_id,
+                # Release dates aren't tracked; Anthropic's API uses the epoch
+                # when a date is unknown.
+                "created_at": "1970-01-01T00:00:00Z",
                 "pricing": {
                     "input_per_1m": pricing["input"],
                     "output_per_1m": pricing["output"],
@@ -532,4 +610,17 @@ async def list_models(request: Request, db: Session = Depends(get_db)):
             }
         )
 
-    return {"object": "list", "data": models}
+    if after_id:
+        ids = [m["id"] for m in models]
+        models = models[ids.index(after_id) + 1 :] if after_id in ids else []
+    has_more = False
+    if limit is not None and limit >= 1 and len(models) > limit:
+        models, has_more = models[:limit], True
+
+    return {
+        "object": "list",
+        "data": models,
+        "has_more": has_more,
+        "first_id": models[0]["id"] if models else None,
+        "last_id": models[-1]["id"] if models else None,
+    }

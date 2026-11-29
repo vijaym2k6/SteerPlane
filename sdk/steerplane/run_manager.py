@@ -14,7 +14,7 @@ from .telemetry import TelemetryCollector, StepEvent
 from .loop_detector import LoopDetector
 from .cost_tracker import CostTracker
 from .utils import generate_run_id, format_cost, format_duration, format_limit
-from .policy_engine import PolicyEngine
+from .policy_engine import PolicyEngine, RateLimitSpec
 from .runtime_context import reset_active_run, set_active_run
 from .exceptions import (
     LoopDetectedError,
@@ -99,6 +99,10 @@ class RunManager:
         self.detect_loops = bool(detect_loops)
         self.cost_tracker = CostTracker(max_cost_usd=max_cost_usd, model=model)
         self.policy = policy
+        # Policies saved on the server (dashboard / REST), loaded in start().
+        # Each one is checked on its own, after the rules passed in code.
+        self.server_policies: list[tuple[str, PolicyEngine]] = []
+        self._approval_callback = getattr(policy, "approval_callback", None)
 
         # Run state
         self.status = "pending"
@@ -139,6 +143,38 @@ class RunManager:
             max_cost_usd=self.cost_tracker.max_cost_usd,
             max_steps=self.max_steps,
         )
+        self._load_server_policies()
+
+    def _load_server_policies(self) -> None:
+        """Fetch active dashboard/REST policies. Without the API, code rules only."""
+        loaded: list[tuple[str, PolicyEngine]] = []
+        for p in self.client.get_policies() or []:
+            if not isinstance(p, dict):
+                continue
+            try:
+                engine = PolicyEngine(
+                    allowed_actions=list(p.get("allowed_actions") or []),
+                    denied_actions=list(p.get("denied_actions") or []),
+                    rate_limits=[
+                        RateLimitSpec(
+                            pattern=str(r["pattern"]),
+                            max_count=int(r["max_count"]),
+                            window_seconds=float(r["window_seconds"]),
+                        )
+                        for r in (p.get("rate_limits") or [])
+                    ],
+                    require_approval=list(p.get("require_approval") or []),
+                    approval_callback=self._approval_callback,
+                )
+            except (KeyError, TypeError, ValueError) as e:
+                logger.warning(f"[WARN] Skipped server policy {p.get('name')!r}: {e}")
+                continue
+            if engine.has_rules:
+                loaded.append((str(p.get("name") or p.get("id") or "server"), engine))
+        self.server_policies = loaded
+        if loaded and self.log_to_console:
+            names = ", ".join(name for name, _ in loaded)
+            _safe_print(f"   Server policies: {names}")
 
     @property
     def is_terminated(self) -> bool:
@@ -226,10 +262,22 @@ class RunManager:
 
     def _check_policy(self, action: str, metadata: dict | None = None) -> None:
         """Check an action against the policy rules, ending the run if it is refused."""
-        if not (self.policy and self.policy.has_rules):
+        engines = []
+        if self.policy and self.policy.has_rules:
+            engines.append(("code", self.policy))
+        engines.extend(self.server_policies)
+        if not engines:
             return
         try:
-            self.policy.check(action, metadata)
+            for source, engine in engines:
+                try:
+                    engine.check(action, metadata)
+                except PolicyViolationError as e:
+                    if source == "code":
+                        raise
+                    raise PolicyViolationError(
+                        e.action, f"{e.rule} (server policy '{source}')", e.reason
+                    ) from None
         except PolicyViolationError as e:
             self._terminate(
                 "policy_violation",

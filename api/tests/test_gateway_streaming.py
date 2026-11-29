@@ -13,6 +13,7 @@ import time
 from datetime import datetime, timezone
 
 import httpx
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -255,3 +256,147 @@ def test_the_route_keeps_the_upstream_client_open_for_the_whole_stream(monkeypat
     assert "[DONE]" in response.text
     assert seen["closed_during_stream"] is False
     assert created[-1].is_closed, "the stream's client must close when the stream ends"
+
+
+# --------------------------------------------------------------------------- #
+# Prompt-cache tokens are billed (v2 cost fix).
+# --------------------------------------------------------------------------- #
+
+
+def test_anthropic_stream_bills_prompt_cache_tokens():
+    db = _make_db()
+    api_key = _make_api_key()
+    db.add(api_key)
+    db.commit()
+    db.refresh(api_key)
+    svc = GatewayService(db)
+    session = svc.resolve_session(api_key, "stream-cache")
+
+    sse = "\n".join(
+        [
+            "event: message_start",
+            'data: {"type":"message_start","message":{"model":"claude-sonnet-5-5","usage":'
+            '{"input_tokens":20,"output_tokens":1,"cache_read_input_tokens":10000,'
+            '"cache_creation_input_tokens":1000,"cache_creation":'
+            '{"ephemeral_5m_input_tokens":1000,"ephemeral_1h_input_tokens":0}}}}',
+            "",
+            "event: ping",
+            'data: {"type":"ping"}',
+            "",
+            "event: content_block_delta",
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}',
+            "",
+            "event: message_delta",
+            'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},'
+            '"usage":{"output_tokens":100}}',
+            "",
+            "event: message_stop",
+            'data: {"type":"message_stop"}',
+            "",
+        ]
+    )
+    _drive_stream(svc, api_key, session, "claude-sonnet-5-5", "anthropic", sse)
+
+    step = _logged_llm_step(db, session.run_id)
+    # Input total = 20 uncached + 10,000 read + 1,000 written.
+    assert step.metadata_json["input_tokens"] == 11_020
+    assert step.metadata_json["output_tokens"] == 100
+    # 20 x $2 + 10,000 x $2 x 0.05 + 1,000 x $2 x 1.25 + 100 x $10
+    # = 40 + 1,000 + 2,500 + 1,000 = 4,540 / 1M. The old code charged $0.00104.
+    assert step.cost_usd == pytest.approx(0.00454)
+
+
+def test_anthropic_stream_is_cut_mid_response_before_the_final_usage_arrives():
+    """Anthropic reports output only at the end; the running estimate lets the
+    cost stop fire while the response is still streaming."""
+    db = _make_db()
+    api_key = _make_api_key(max_cost_usd=0.001)
+    db.add(api_key)
+    db.commit()
+    db.refresh(api_key)
+    svc = GatewayService(db)
+    session = svc.resolve_session(api_key, "stream-cut-claude")
+
+    long_text = "word " * 2_000  # ~2,500 estimated tokens x $10/M = $0.025 > $0.001
+    sse = "\n".join(
+        [
+            'data: {"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":1}}}',
+            "",
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'
+            + long_text
+            + '"}}',
+            "",
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"MORE"}}',
+            "",
+            'data: {"type":"message_delta","usage":{"output_tokens":5000}}',
+            "",
+        ]
+    )
+    body = _drive_stream(svc, api_key, session, "claude-sonnet-5-5", "anthropic", sse)
+
+    assert "cost_limit_exceeded" in body
+    assert "MORE" not in body
+    step = _logged_llm_step(db, session.run_id)
+    assert step.status == "terminated"
+    assert step.cost_usd >= 0.001  # what was produced still counts
+
+
+def test_non_streaming_claude_call_bills_prompt_cache_tokens(monkeypatch):
+    import json as _json
+
+    from fastapi.testclient import TestClient
+
+    from api.app.db.database import get_db
+    from api.app.main import app
+    from api.app.models.api_key import hash_api_key
+
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(bind=engine)
+    db = sessionmaker(autocommit=False, autoflush=False, bind=engine)()
+    key = _make_api_key()
+    key.key_hash = hash_api_key("sk_sp_route_test")
+    db.add(key)
+    db.commit()
+
+    body = _json.dumps(
+        {
+            "id": "msg_1",
+            "type": "message",
+            "model": "claude-opus-4-6",
+            "content": [{"type": "text", "text": "done"}],
+            "stop_reason": "end_turn",
+            "usage": {
+                "input_tokens": 100,
+                "output_tokens": 1_000,
+                "cache_read_input_tokens": 100_000,
+                "cache_creation_input_tokens": 0,
+            },
+        }
+    ).encode()
+    real_client = httpx.AsyncClient
+
+    def make_client(**kwargs):
+        def handler(_request):
+            return httpx.Response(200, content=body)
+
+        return real_client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", make_client)
+    app.dependency_overrides[get_db] = lambda: db
+    try:
+        response = TestClient(app).post(
+            "/gateway/v1/chat/completions",
+            headers={"Authorization": "Bearer sk_sp_route_test", "X-LLM-API-Key": "sk-ant-x"},
+            json={"model": "claude-opus-4-6", "messages": [{"role": "user", "content": "hi"}]},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200, response.text
+    usage = response.json()["usage"]
+    assert usage["prompt_tokens"] == 100_100
+    assert usage["completion_tokens"] == 1_000
+    # 100 x $5 + 100,000 x $0.50 + 1,000 x $25 = $0.0755 (was $0.0255).
+    assert response.json()["steerplane"]["cost_usd"] == pytest.approx(0.0755)

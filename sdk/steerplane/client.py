@@ -29,7 +29,7 @@ class SteerPlaneClient:
         self.session.headers.update(
             {
                 "Content-Type": "application/json",
-                "User-Agent": "SteerPlane-SDK/1.1.5",
+                "User-Agent": "SteerPlane-SDK/1.2.0",
             }
         )
         if self.api_key:
@@ -42,6 +42,8 @@ class SteerPlaneClient:
         if not self._api_available:
             return None
 
+        # Statuses that mean "nothing here" for this call rather than a failure.
+        quiet_statuses = kwargs.pop("quiet_statuses", ())
         url = f"{self.api_url}{path}"
         try:
             response = self.session.request(method, url, timeout=5, **kwargs)
@@ -68,6 +70,8 @@ class SteerPlaneClient:
                 except ValueError:
                     detail = None
                 return {"terminated": True, "detail": detail or "Run terminated"}
+            if resp is not None and resp.status_code in quiet_statuses:
+                return None
             logger.warning(f"[WARN] API request failed: {e}")
             return None
         except requests.RequestException as e:
@@ -192,6 +196,18 @@ class SteerPlaneClient:
                 "metadata": metadata or {},
             },
         )
+
+    def get_policies(self) -> list[dict] | None:
+        """Active server policies (dashboard / REST), or None if unavailable.
+
+        An older API without ``/sdk/policy`` answers 404: that is not an error
+        here, it just means there are no server policies to apply.
+        """
+        data = self._request("GET", "/sdk/policy", quiet_statuses=(404,))
+        if not isinstance(data, dict):
+            return None
+        policies = data.get("policies")
+        return policies if isinstance(policies, list) else None
 
     def get_approval(self, approval_id: str) -> dict | None:
         """Fetch a pending or resolved approval request."""

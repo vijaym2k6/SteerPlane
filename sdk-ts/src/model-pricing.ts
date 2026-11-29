@@ -9,7 +9,22 @@
  * The object below is intentionally written as strict JSON (quoted keys, no
  * trailing commas) so the cross-language consistency test can parse it.
  */
-export const MODEL_PRICING: Record<string, { input: number; output: number }> = {
+/**
+ * One price-table row (USD per 1M tokens). The optional fields carry Anthropic's
+ * prompt-cache, fast-mode, long-context and US-only-inference prices; the Python
+ * SDK and the API gateway use them (usage_cost.py). This SDK prices input and
+ * output only.
+ */
+export interface ModelRates {
+  input: number;
+  output: number;
+  cache_read_mult?: number;
+  fast?: { input: number; output: number };
+  long_context?: { threshold: number; input: number; output: number };
+  geo_us_mult?: number;
+}
+
+export const MODEL_PRICING: Record<string, ModelRates> = {
   "gpt-6-astra": { "input": 10.0, "output": 50.0 },
   "gpt-6.1-sol": { "input": 2.0, "output": 10.0 },
   "gpt-6-sol": { "input": 2.0, "output": 10.0 },
@@ -52,24 +67,26 @@ export const MODEL_PRICING: Record<string, { input: number; output: number }> = 
   "o3-pro": { "input": 20.0, "output": 80.0 },
   "o3-mini": { "input": 1.1, "output": 4.4 },
   "o4-mini": { "input": 1.1, "output": 4.4 },
-  "claude-fable-5-1": { "input": 10.0, "output": 50.0 },
-  "claude-fable-5": { "input": 10.0, "output": 50.0 },
-  "claude-mythos-5-1": { "input": 10.0, "output": 50.0 },
-  "claude-mythos-5": { "input": 10.0, "output": 50.0 },
-  "claude-opus-5-5": { "input": 4.0, "output": 20.0 },
-  "claude-opus-5": { "input": 5.0, "output": 25.0 },
-  "claude-opus-4-8": { "input": 5.0, "output": 25.0 },
-  "claude-opus-4-7": { "input": 5.0, "output": 25.0 },
-  "claude-opus-4-6": { "input": 5.0, "output": 25.0 },
+  "claude-fable-5-2": { "input": 8.0, "output": 40.0, "cache_read_mult": 0.025, "fast": { "input": 16.0, "output": 80.0 }, "geo_us_mult": 1.1 },
+  "claude-fable-5-1": { "input": 10.0, "output": 50.0, "cache_read_mult": 0.025, "geo_us_mult": 1.1 },
+  "claude-fable-5": { "input": 10.0, "output": 50.0, "geo_us_mult": 1.1 },
+  "claude-mythos-5-2": { "input": 8.0, "output": 40.0, "cache_read_mult": 0.025, "fast": { "input": 16.0, "output": 80.0 }, "geo_us_mult": 1.1 },
+  "claude-mythos-5-1": { "input": 10.0, "output": 50.0, "cache_read_mult": 0.025, "geo_us_mult": 1.1 },
+  "claude-mythos-5": { "input": 10.0, "output": 50.0, "geo_us_mult": 1.1 },
+  "claude-opus-5-5": { "input": 4.0, "output": 20.0, "cache_read_mult": 0.05, "fast": { "input": 8.0, "output": 40.0 }, "geo_us_mult": 1.1 },
+  "claude-opus-5": { "input": 5.0, "output": 25.0, "fast": { "input": 10.0, "output": 50.0 }, "geo_us_mult": 1.1 },
+  "claude-opus-4-8": { "input": 5.0, "output": 25.0, "fast": { "input": 10.0, "output": 50.0 }, "geo_us_mult": 1.1 },
+  "claude-opus-4-7": { "input": 5.0, "output": 25.0, "geo_us_mult": 1.1 },
+  "claude-opus-4-6": { "input": 5.0, "output": 25.0, "geo_us_mult": 1.1 },
   "claude-opus-4-5": { "input": 5.0, "output": 25.0 },
   "claude-opus-4-1": { "input": 15.0, "output": 75.0 },
   "claude-opus-4": { "input": 15.0, "output": 75.0 },
-  "claude-sonnet-5-5": { "input": 2.0, "output": 10.0 },
-  "claude-sonnet-5": { "input": 2.0, "output": 10.0 },
-  "claude-sonnet-4-6": { "input": 3.0, "output": 15.0 },
+  "claude-sonnet-5-5": { "input": 2.0, "output": 10.0, "cache_read_mult": 0.05, "geo_us_mult": 1.1 },
+  "claude-sonnet-5": { "input": 2.0, "output": 10.0, "geo_us_mult": 1.1 },
+  "claude-sonnet-4-6": { "input": 3.0, "output": 15.0, "geo_us_mult": 1.1 },
   "claude-sonnet-4-5": { "input": 3.0, "output": 15.0 },
   "claude-sonnet-4": { "input": 3.0, "output": 15.0 },
-  "claude-haiku-5-5": { "input": 0.1, "output": 0.5 },
+  "claude-haiku-5-5": { "input": 0.1, "output": 0.5, "long_context": { "threshold": 100000, "input": 0.5, "output": 2.5 }, "geo_us_mult": 1.1 },
   "claude-haiku-4-5": { "input": 1.0, "output": 5.0 },
   "claude-3-5-haiku": { "input": 0.8, "output": 4.0 },
   "claude-3-opus": { "input": 15.0, "output": 75.0 },

@@ -119,15 +119,17 @@ def guard(
             _denied = denied_actions or get_with_fallback(None, "denied_actions", None)
             _allowed = allowed_actions or get_with_fallback(None, "allowed_actions", None)
             _require = require_approval or get_with_fallback(None, "require_approval", None)
+            _rates = rate_limits or get_with_fallback(None, "rate_limits", None)
             name = agent_name or func.__name__
 
             # Build policy engine if any rules are specified
             policy = None
-            if _allowed or _denied or rate_limits or _require:
+            # A callback alone is kept too: server policies may require approval.
+            if _allowed or _denied or _rates or _require or approval_callback:
                 policy = PolicyEngine(
                     allowed_actions=_allowed,
                     denied_actions=_denied,
-                    rate_limits=rate_limits,
+                    rate_limits=_rates,
                     require_approval=_require,
                     approval_callback=approval_callback,
                 )
@@ -252,7 +254,14 @@ class SteerPlane:
         """
         # Build policy engine if any rules are specified
         policy = None
-        if allowed_actions or denied_actions or rate_limits or require_approval:
+        # A callback alone is kept too: server policies may require approval.
+        if (
+            allowed_actions
+            or denied_actions
+            or rate_limits
+            or require_approval
+            or approval_callback
+        ):
             policy = PolicyEngine(
                 allowed_actions=allowed_actions,
                 denied_actions=denied_actions,
