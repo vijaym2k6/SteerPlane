@@ -33,8 +33,7 @@ export default function RunTable({ runs }: RunTableProps) {
     if (runs.length === 0) {
         return (
             <div className="empty-state">
-                <div className="empty-icon">🚀</div>
-                <h3>No runs yet</h3>
+                                <h3>No runs yet</h3>
                 <p>Run an agent with SteerPlane SDK to see execution data here.</p>
                 <code>pip install steerplane</code>
             </div>

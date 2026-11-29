@@ -92,7 +92,7 @@ function KeyModal({
         setValues(toFormValues(keyConfig));
     }, [keyConfig]);
 
-    const title = mode === "create" ? "Create Gateway API Key" : "Edit Gateway API Key";
+    const title = mode === "create" ? "New API key" : "Edit API key";
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -135,7 +135,7 @@ function KeyModal({
 
                 <form onSubmit={handleSubmit} className="modal-form">
                     <div className="form-group">
-                        <label>Key Name</label>
+                        <label>Key name</label>
                         <input
                             type="text"
                             value={values.name}
@@ -159,7 +159,7 @@ function KeyModal({
                             />
                         </div>
                         <div className="form-group">
-                            <label>Monthly Budget ($)</label>
+                            <label>Monthly budget ($)</label>
                             <input
                                 type="number"
                                 step="1"
@@ -183,7 +183,7 @@ function KeyModal({
 
                     <div className="form-row">
                         <div className="form-group">
-                            <label>Allowed Models</label>
+                            <label>Allowed models</label>
                             <input
                                 type="text"
                                 value={values.allowedModels}
@@ -197,7 +197,7 @@ function KeyModal({
                             </div>
                         </div>
                         <div className="form-group">
-                            <label>Denied Models</label>
+                            <label>Denied models</label>
                             <input
                                 type="text"
                                 value={values.deniedModels}
@@ -217,7 +217,7 @@ function KeyModal({
                             Cancel
                         </button>
                         <button type="submit" disabled={loading || !values.name.trim()} className="btn btn-primary">
-                            {loading ? (mode === "create" ? "Creating..." : "Saving...") : (mode === "create" ? "Create Key" : "Save Changes")}
+                            {loading ? (mode === "create" ? "Creating..." : "Saving...") : (mode === "create" ? "Create key" : "Save changes")}
                         </button>
                     </div>
                 </form>
@@ -304,19 +304,19 @@ function KeyCard({
                 </div>
                 <div className="key-stat">
                     <span className="key-stat-value">${apiKey.total_cost.toFixed(4)}</span>
-                    <span className="key-stat-label">Total Cost</span>
+                    <span className="key-stat-label">Spend</span>
                 </div>
                 <div className="key-stat">
                     <span className="key-stat-value">${apiKey.max_cost_usd.toFixed(2)}</span>
-                    <span className="key-stat-label">Session Limit</span>
+                    <span className="key-stat-label">Per-run limit</span>
                 </div>
                 <div className="key-stat">
                     <span className="key-stat-value">${apiKey.max_cost_monthly.toFixed(0)}</span>
-                    <span className="key-stat-label">Monthly Budget</span>
+                    <span className="key-stat-label">Monthly budget</span>
                 </div>
                 <div className="key-stat">
                     <span className="key-stat-value">{apiKey.max_requests_per_min}/min</span>
-                    <span className="key-stat-label">Rate Limit</span>
+                    <span className="key-stat-label">Rate limit</span>
                 </div>
             </div>
 
@@ -387,7 +387,7 @@ export default function APIKeysPage() {
     const summary = useMemo(() => {
         const active = keys.filter((key) => key.is_active).length;
         return [
-            { label: "Total Keys", value: keys.length },
+            { label: "Keys", value: keys.length },
             { label: "Active", value: active },
         ];
     }, [keys]);
@@ -431,13 +431,13 @@ export default function APIKeysPage() {
         <main className="page-container">
             <div className="page-header">
                 <div>
-                    <h1 className="page-title">Gateway API Keys</h1>
+                    <h1 className="page-title">API keys</h1>
                     <p className="page-subtitle">
                         Manage runtime budgets and rate limits for every gateway workload from one place.
                     </p>
                 </div>
                 <button onClick={() => setShowCreate(true)} className="btn btn-primary">
-                    + Create Key
+                    New key
                 </button>
             </div>
 

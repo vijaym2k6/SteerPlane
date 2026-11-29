@@ -119,3 +119,110 @@ code, pre, kbd, .mono { font-family: var(--font-mono); }
 /* Home hero: medium weight, like the website. */
 html body .home .h-display { font-family: var(--font-display); font-weight: 500; letter-spacing: -0.03em; }
 html body .home .navbar-logo-text { font-family: 'Orbitron', sans-serif; }
+
+/* ═══════════════════════════════════════════════════════════════
+   Same structure as the website home page: the live video sits only
+   behind the home hero. Console pages sit on the solid Dusk dark with
+   one soft glow at the top, like the website's dark bands.
+   ═══════════════════════════════════════════════════════════════ */
+html, body { background: #0a0c12; }
+body:not(:has(.home)) .bg-video-container { display: none; }
+body:not(:has(.home))::before {
+  content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  background: radial-gradient(70% 55% at 50% -8%, rgba(70, 80, 190, 0.42), transparent 72%);
+}
+.bg-orb-1, .bg-orb-2, .bg-orb-3 { display: none !important; }
+/* Below the hero the home page goes solid, as on the website. */
+.home .home-hero { position: relative; }
+.home .home-hero::after { content: ""; position: absolute; inset: auto 0 0 0; height: 160px; background: linear-gradient(to bottom, transparent, rgba(10, 12, 18, 0.85)); pointer-events: none; z-index: 0; }
+.home .home-hero > * { position: relative; z-index: 1; }
+
+/* Navbar on console pages: solid dark with a hairline, no glow. */
+body:not(:has(.home)) .navbar, body:not(:has(.home)) .navbar-shell .navbar {
+  background: rgba(10, 12, 18, 0.82);
+  border-bottom: 1px solid var(--hair);
+  box-shadow: none;
+}
+
+/* ═══ Calmer details: no shouting labels, no glows, no pulsing ═══ */
+.navbar-tagline, .stat-label, .runs-table th, .status-badge, .step-number, .metric-label, .run-meta-label,
+.hero-badge, .section-label, .stat-banner-label, .policy-field > label, .rl-table th, .key-stat-label,
+.key-config-label, .badge, .form-group label, .approval-summary-eyebrow, .approval-meta-label,
+.approval-resolution-title, .home .v2-console-live, .home .plan-price {
+  text-transform: none !important;
+  letter-spacing: 0 !important;
+}
+.stat-label, .metric-label, .run-meta-label, .key-stat-label, .key-config-label, .policy-field > label, .form-group label {
+  font-size: 13px; font-weight: 500; color: var(--text-dim);
+}
+.runs-table th, .rl-table th { font-size: 13px; font-weight: 500; color: var(--text-dim); }
+
+.status-dot, .status-running, .policy-card-meta .status-dot.active { animation: none !important; }
+.hero-gradient { background: none; -webkit-text-fill-color: currentColor; color: var(--text-primary); animation: none; }
+
+/* Plain numbers: the value matters, not the colour. */
+.stat-value, .stat-value.accent, .stat-value.success, .stat-value.warning, .stat-value.danger {
+  color: var(--text-primary) !important; background: none !important; -webkit-text-fill-color: currentColor !important;
+  font-family: var(--font-display); font-weight: 500; letter-spacing: -0.02em; text-shadow: none !important;
+}
+.stat-card, .stat-card:hover { transform: none; }
+
+/* Numbers in tables read in the body face with even widths; IDs stay monospace. */
+.runs-table td.mono, .metric-value, .cost-badge { font-family: var(--font-sans); font-variant-numeric: tabular-nums; }
+.cost-badge { color: var(--text-primary) !important; background: none !important; border: 0 !important; padding: 0 !important; }
+
+/* Status: a small coloured dot and plain text. */
+.status-badge {
+  gap: 8px; padding: 4px 10px; border-radius: 8px; font-size: 13px; font-weight: 500;
+  background: rgba(255, 255, 255, 0.04) !important; border: 1px solid var(--hair) !important; color: var(--text-secondary) !important;
+  box-shadow: none !important;
+}
+.status-badge .status-icon { width: 7px; height: 7px; border-radius: 50%; background: var(--text-dim); flex: none; }
+.status-running .status-icon { background: #a0b0f4; }
+.status-completed .status-icon { background: #6fcf97; }
+.status-awaiting-approval .status-icon { background: #e7c66b; }
+.status-failed .status-icon, .status-terminated .status-icon { background: #f08a7e; }
+
+/* Hover lifts and glows removed everywhere. */
+.run-row:hover, .policy-card:hover, .key-card:hover, .stat-card:hover, .timeline-content:hover { box-shadow: inset 0 1px 0 var(--edge-lit); transform: none; }
+.run-row:hover { background: rgba(255, 255, 255, 0.03); }
+
+/* Demo notices: quiet, same family as the rest. */
+.dk-demo-bar {
+  position: relative; z-index: 50; display: flex; align-items: center; justify-content: center; gap: 16px; flex-wrap: wrap;
+  padding: 9px 20px; font-size: 13.5px; color: var(--text-secondary);
+  background: #12151c; border-bottom: 1px solid var(--hair);
+}
+.dk-demo-bar strong { color: var(--text-primary); font-weight: 600; }
+.dk-demo-bar-link { color: #a0b0f4; font-weight: 600; white-space: nowrap; }
+.dk-demo-bar-link:hover, .dk-demo-bar-quiet:hover { text-decoration: underline; text-underline-offset: 3px; }
+.dk-demo-bar-quiet { color: var(--text-dim); white-space: nowrap; }
+.dk-demo-note {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 28px;
+  font-size: 14px; color: var(--text-dim);
+}
+.dk-demo-tag {
+  font-size: 12.5px; font-weight: 600; color: #a0b0f4; padding: 3px 9px; border-radius: 8px;
+  background: rgba(160, 176, 244, 0.12); border: 1px solid rgba(160, 176, 244, 0.25);
+}
+
+/* Page header: title with its one-line description underneath, like the website. */
+.page-header { flex-direction: column; align-items: flex-start; gap: 8px; margin-bottom: 32px; }
+.page-header .page-subtitle { font-size: 16px; color: var(--text-dim); max-width: 60ch; }
+
+/* Run detail */
+.stat-value .cost-badge, .stat-value .cost-badge-sm, .stat-value .cost-badge-md, .stat-value .cost-badge-lg { font: inherit !important; color: inherit !important; }
+.stat-value .dim, .stat-value small { color: var(--text-dim); font-size: 0.5em; }
+.run-meta-value { font-family: var(--font-sans) !important; font-variant-numeric: tabular-nums; color: var(--text-primary); }
+[class*="status-text-"] { text-transform: capitalize; }
+/* A stopped run: one warm edge, no red flood. Same warm tone as the website's "stop". */
+.error-card {
+  background: #12151c !important;
+  border: 1px solid var(--hair) !important;
+  border-left: 3px solid #e8b07a !important;
+  box-shadow: inset 0 1px 0 var(--edge-lit) !important;
+}
+.error-card h4 { color: #e8b07a !important; font-family: var(--font-display); font-weight: 500; font-size: 18px; }
+.error-card p { color: var(--text-primary) !important; }
+.timeline-dot { background: #12151c !important; box-shadow: none !important; border-width: 1px !important; }
+.error-card p { font-family: var(--font-sans) !important; font-size: 15px; }

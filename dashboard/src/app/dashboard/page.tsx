@@ -9,16 +9,15 @@ import RunTable from "@/components/RunTable";
 
 const stagger = {
     hidden: {},
-    visible: { transition: { staggerChildren: 0.06, delayChildren: 0.05 } },
+    visible: { transition: { staggerChildren: 0.03, delayChildren: 0.05 } },
 };
 
 const fadeUp = {
-    hidden: { opacity: 0, y: 24, filter: "blur(6px)" },
+    hidden: { opacity: 0, y: 8 },
     visible: {
         opacity: 1,
         y: 0,
-        filter: "blur(0px)",
-        transition: { duration: 0.5, ease: [0.22, 1, 0.36, 1] as const },
+        transition: { duration: 0.25, ease: [0.22, 1, 0.36, 1] as const },
     },
 };
 
@@ -56,22 +55,22 @@ export default function DashboardPage() {
     const totalSteps = runs.reduce((sum, r) => sum + r.total_steps, 0);
 
     const stats = [
-        { label: "Total Runs", value: totalRuns, cls: "accent" },
-        { label: "Active Now", value: activeRuns, cls: "success" },
-        { label: "Total Cost", value: `$${totalCost < 1 ? totalCost.toFixed(4) : totalCost.toFixed(2)}`, cls: "warning" },
-        { label: "Total Steps", value: totalSteps.toLocaleString(), cls: "" },
+        { label: "Runs", value: totalRuns, cls: "accent" },
+        { label: "Running now", value: activeRuns, cls: "success" },
+        { label: "Spend", value: `$${totalCost < 1 ? totalCost.toFixed(4) : totalCost.toFixed(2)}`, cls: "warning" },
+        { label: "Steps", value: totalSteps.toLocaleString(), cls: "" },
     ];
 
     return (
         <>
             <motion.div
                 className="page-header"
-                initial={{ opacity: 0, y: -15, filter: "blur(8px)" }}
-                animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-                transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] as const }}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] as const }}
             >
-                <h1 className="page-title">Agent Runs</h1>
-                <p className="page-subtitle">Monitor all agent executions in real time</p>
+                <h1 className="page-title">Runs</h1>
+                <p className="page-subtitle">Every agent run, with what it cost and anything that was stopped.</p>
             </motion.div>
 
             <motion.div
@@ -85,12 +84,6 @@ export default function DashboardPage() {
                         key={s.label}
                         className="stat-card"
                         variants={fadeUp}
-                        whileHover={{
-                            y: -3,
-                            boxShadow: "0 0 40px rgba(110, 96, 210, 0.15)",
-                            borderColor: "rgba(120, 90, 255, 0.3)",
-                            transition: { duration: 0.25 },
-                        }}
                     >
                         <div className="stat-label">{s.label}</div>
                         <div className={`stat-value ${s.cls}`}>{s.value}</div>
@@ -118,15 +111,15 @@ export default function DashboardPage() {
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0 }}
                     >
-                        <h4>⚠️ Connection Error</h4>
+                        <h4>Canât reach the API</h4>
                         <p>{error}</p>
                     </motion.div>
                 ) : (
                     <motion.div
                         key="table"
-                        initial={{ opacity: 0, y: 15, filter: "blur(6px)" }}
-                        animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-                        transition={{ delay: 0.25, duration: 0.5, ease: [0.22, 1, 0.36, 1] as const }}
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ delay: 0.05, duration: 0.25, ease: [0.22, 1, 0.36, 1] as const }}
                     >
                         <RunTable runs={runs} />
                     </motion.div>

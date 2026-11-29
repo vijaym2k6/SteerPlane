@@ -146,7 +146,7 @@ export default function Navbar() {
                     {DEMO_MODE ? (
                         <div className="navbar-status">
                             <div className="status-dot"></div>
-                            <span>Demo Mode</span>
+                            <span>Demo</span>
                         </div>
                     ) : (
                         <>
@@ -155,7 +155,7 @@ export default function Navbar() {
                                 className={`btn btn-sm navbar-admin-button ${hasAdminToken ? "btn-success" : "btn-secondary"}`}
                                 onClick={() => setShowTokenModal(true)}
                             >
-                                {hasAdminToken ? "Signed In" : "Sign In"}
+                                {hasAdminToken ? "Signed in" : "Sign in"}
                             </button>
 
                             <div className={`navbar-status ${apiStatus === "offline" ? "offline" : ""}`}>
@@ -179,7 +179,7 @@ export default function Navbar() {
                             exit={{ opacity: 0, scale: 0.95 }}
                             onClick={(e) => e.stopPropagation()}
                         >
-                            <h2 className="modal-title">Sign In</h2>
+                            <h2 className="modal-title">Sign in</h2>
                             <div className="modal-form">
                                 <div className="form-group">
                                     <label>Admin token or team API key</label>

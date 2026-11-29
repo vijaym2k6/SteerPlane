@@ -9,14 +9,13 @@ interface StepTimelineProps {
 }
 
 const itemVariants = {
-    hidden: { opacity: 0, x: -30, filter: "blur(6px)" },
+    hidden: { opacity: 0, x: -30 },
     visible: (i: number) => ({
         opacity: 1,
         x: 0,
-        filter: "blur(0px)",
         transition: {
             delay: i * 0.05,
-            duration: 0.5,
+            duration: 0.25,
             ease: [0.22, 1, 0.36, 1] as const,
         },
     }),
@@ -28,10 +27,10 @@ const dotVariants = {
         scale: 1,
         rotate: 0,
         transition: {
-            delay: i * 0.05 + 0.1,
+            delay: i * 0.02,
             type: "spring" as const,
-            stiffness: 260,
-            damping: 15,
+            stiffness: 400,
+            damping: 40,
         },
     }),
 };
@@ -41,22 +40,11 @@ export default function StepTimeline({ steps }: StepTimelineProps) {
         switch (status) {
             case "completed": return "✓";
             case "failed": return "✗";
-            case "terminated": return "⛔";
-            case "awaiting_approval": return "🔔";
-            case "blocked": return "⏸";
-            default: return "⚡";
+            case "terminated": return "×";
+            case "awaiting_approval": return "?";
+            case "blocked": return "–";
+            default: return "•";
         }
-    };
-
-    const getActionIcon = (action: string) => {
-        const lower = action.toLowerCase();
-        if (lower.includes("search") || lower.includes("web")) return "🔍";
-        if (lower.includes("llm") || lower.includes("generate") || lower.includes("ai")) return "🤖";
-        if (lower.includes("db") || lower.includes("query") || lower.includes("database")) return "🗄️";
-        if (lower.includes("api") || lower.includes("call") || lower.includes("fetch")) return "🔌";
-        if (lower.includes("email") || lower.includes("send")) return "📧";
-        if (lower.includes("process") || lower.includes("transform")) return "⚙️";
-        return "▶️";
     };
 
     if (steps.length === 0) {
@@ -93,17 +81,11 @@ export default function StepTimeline({ steps }: StepTimelineProps) {
 
                     <motion.div
                         className="timeline-content"
-                        whileHover={{
-                            x: 6,
-                            boxShadow: "0 0 40px rgba(110, 96, 210, 0.12)",
-                            borderColor: "rgba(120, 90, 255, 0.3)",
-                            transition: { duration: 0.25 },
-                        }}
                     >
                         <div className="timeline-header">
                             <span className="step-number">Step {step.step_number}</span>
                             <span className="step-action">
-                                {getActionIcon(step.action)} {step.action}
+                                {step.action}
                             </span>
                         </div>
 
@@ -135,9 +117,9 @@ export default function StepTimeline({ steps }: StepTimelineProps) {
                                 className="timeline-error"
                                 initial={{ opacity: 0, height: 0 }}
                                 animate={{ opacity: 1, height: "auto" }}
-                                transition={{ delay: 0.3 }}
+                                transition={{ delay: 0.05 }}
                             >
-                                ⚠️ {step.error}
+                                {step.error}
                             </motion.div>
                         )}
                     </motion.div>

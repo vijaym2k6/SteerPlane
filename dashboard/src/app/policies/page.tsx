@@ -103,13 +103,13 @@ function RateLimitsEditor({
 
     return (
         <div className="policy-field">
-            <label>Rate Limits</label>
+            <label>Rate limits</label>
             {limits.length > 0 && (
                 <table className="rl-table">
                     <thead>
                         <tr>
                             <th>Pattern</th>
-                            <th>Max Calls</th>
+                            <th>Max calls</th>
                             <th>Window (s)</th>
                             <th></th>
                         </tr>
@@ -250,12 +250,12 @@ function PolicyCard({
                         />
                     </div>
                     <PatternChips
-                        label="Allowed Actions"
+                        label="Allowed actions"
                         patterns={local.allowed_actions}
                         onChange={(p) => setLocal({ ...local, allowed_actions: p })}
                     />
                     <PatternChips
-                        label="Denied Actions"
+                        label="Denied actions"
                         patterns={local.denied_actions}
                         onChange={(p) => setLocal({ ...local, denied_actions: p })}
                     />
@@ -264,7 +264,7 @@ function PolicyCard({
                         onChange={(l) => setLocal({ ...local, rate_limits: l })}
                     />
                     <PatternChips
-                        label="Require Approval"
+                        label="Ask first"
                         patterns={local.require_approval}
                         onChange={(p) => setLocal({ ...local, require_approval: p })}
                     />
@@ -286,7 +286,7 @@ function PolicyCard({
                             onClick={save}
                             disabled={saving || !local.name.trim()}
                         >
-                            {saving ? "Saving…" : isNew ? "Create Policy" : "Save Changes"}
+                            {saving ? "Saving…" : isNew ? "Create policy" : "Save changes"}
                         </button>
                         {onDelete && (
                             <button className="btn-danger" onClick={onDelete}>
@@ -360,14 +360,13 @@ export default function PoliciesPage() {
         <main className="policies-page">
             <motion.div
                 className="page-header"
-                initial={{ opacity: 0, y: -15, filter: "blur(8px)" }}
-                animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-                transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] as const }}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] as const }}
             >
-                <h1 className="page-title">Policy Management</h1>
+                <h1 className="page-title">Policies</h1>
                 <p className="page-subtitle">
-                    Configure action allow/deny lists, rate limits, and
-                    approval requirements per agent.
+                    What each agent may do, how often, and what needs a person to say yes first.
                 </p>
             </motion.div>
 
@@ -375,7 +374,7 @@ export default function PoliciesPage() {
 
             {/* New Policy */}
             <section className="policy-section">
-                <h2>Create New Policy</h2>
+                <h2>New policy</h2>
                 <PolicyCard
                     policy={emptyPolicy()}
                     onSave={handleCreate}

@@ -16,41 +16,9 @@ export default function DemoNotice() {
     if (pathname === "/") return null; // landing page has no data to caveat
 
     return (
-        <div
-            style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 12,
-                flexWrap: "wrap",
-                margin: "0 0 26px",
-                padding: "11px 16px",
-                borderRadius: 10,
-                fontSize: 13,
-                lineHeight: 1.5,
-                color: "#e2cfa6",
-                background: "rgba(245, 158, 11, 0.08)",
-                border: "1px solid rgba(245, 158, 11, 0.30)",
-            }}
-        >
-            <span
-                style={{
-                    fontSize: 11,
-                    fontWeight: 700,
-                    letterSpacing: "0.08em",
-                    color: "#0a0c12",
-                    background: "#f59e0b",
-                    padding: "2px 9px",
-                    borderRadius: 6,
-                    flexShrink: 0,
-                }}
-            >
-                SAMPLE DATA
-            </span>
-            <span>
-                Everything on this page is <strong style={{ color: "#fff" }}>demo data, not real</strong>.
-                These runs, costs, and policies are illustrative. To monitor your own agents,
-                run SteerPlane locally.
-            </span>
-        </div>
+        <p className="dk-demo-note">
+            <span className="dk-demo-tag">Sample data</span>
+            These runs, costs and policies are made up to show how the console works.
+        </p>
     );
 }

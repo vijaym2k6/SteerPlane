@@ -12,16 +12,15 @@ import { parseApiDate } from "@/services/time";
 
 const stagger = {
     hidden: {},
-    visible: { transition: { staggerChildren: 0.06, delayChildren: 0.1 } },
+    visible: { transition: { staggerChildren: 0.03, delayChildren: 0.1 } },
 };
 
 const fadeUp = {
-    hidden: { opacity: 0, y: 24, filter: "blur(6px)" },
+    hidden: { opacity: 0, y: 8 },
     visible: {
         opacity: 1,
         y: 0,
-        filter: "blur(0px)",
-        transition: { duration: 0.5, ease: [0.22, 1, 0.36, 1] as const },
+        transition: { duration: 0.25, ease: [0.22, 1, 0.36, 1] as const },
     },
 };
 
@@ -64,10 +63,10 @@ export default function RunDetailPage() {
         return (
             <motion.div
                 className="error-card"
-                initial={{ opacity: 0, y: 10, filter: "blur(4px)" }}
-                animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
             >
-                <h4>⚠️ Error</h4>
+                <h4>Error</h4>
                 <p>{error || "Run not found"}</p>
                 <Link href="/dashboard" className="back-link">← Back to dashboard</Link>
             </motion.div>
@@ -86,7 +85,7 @@ export default function RunDetailPage() {
 
     const stats = [
         { label: "Steps", value: run.total_steps, extra: `/${run.max_steps_limit}`, cls: "accent" },
-        { label: "Total Cost", value: null, costVal: run.total_cost, cls: "" },
+        { label: "Spend", value: null, costVal: run.total_cost, cls: "" },
         { label: "Tokens", value: run.total_tokens.toLocaleString(), cls: "" },
         { label: "Duration", value: duration, cls: "" },
     ];
@@ -104,9 +103,9 @@ export default function RunDetailPage() {
 
             <motion.div
                 className="run-detail-header"
-                initial={{ opacity: 0, y: -15, filter: "blur(8px)" }}
-                animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-                transition={{ duration: 0.5, delay: 0.1, ease: [0.22, 1, 0.36, 1] as const }}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.25, delay: 0.1, ease: [0.22, 1, 0.36, 1] as const }}
             >
                 <div>
                     <h1 className="page-title">{run.agent_name}</h1>
@@ -128,12 +127,6 @@ export default function RunDetailPage() {
                         key={s.label}
                         className="stat-card"
                         variants={fadeUp}
-                        whileHover={{
-                            y: -3,
-                            boxShadow: "0 0 40px rgba(110, 96, 210, 0.15)",
-                            borderColor: "rgba(120, 90, 255, 0.3)",
-                            transition: { duration: 0.25 },
-                        }}
                     >
                         <div className="stat-label">{s.label}</div>
                         <div className={`stat-value ${s.cls}`}>
@@ -155,7 +148,7 @@ export default function RunDetailPage() {
                 style={{ marginBottom: 24 }}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
-                transition={{ delay: 0.35 }}
+                transition={{ delay: 0.05 }}
             >
                 <div className="run-meta-item">
                     <span className="run-meta-label">Started</span>
@@ -168,7 +161,7 @@ export default function RunDetailPage() {
                     </div>
                 )}
                 <div className="run-meta-item">
-                    <span className="run-meta-label">Cost Limit</span>
+                    <span className="run-meta-label">Cost limit</span>
                     <span className="run-meta-value">${run.max_cost_usd}</span>
                 </div>
             </motion.div>
@@ -177,63 +170,59 @@ export default function RunDetailPage() {
                 {run.error && (
                     <motion.div
                         className="error-card"
-                        initial={{ opacity: 0, y: 10, filter: "blur(4px)" }}
-                        animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
+                        initial={{ opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0 }}
-                        transition={{ duration: 0.4 }}
+                        transition={{ duration: 0.25 }}
                     >
-                        <h4>{isAwaitingApproval ? "🔔 Awaiting Human Approval" : "⛔ Run Terminated"}</h4>
+                        <h4>{isAwaitingApproval ? "Waiting for approval" : "Run stopped"}</h4>
                         <p style={{ fontSize: 15, marginBottom: run.error_details ? 16 : 0 }}>{run.error}</p>
 
                         {run.error_details && (
                             <div style={{
-                                background: "rgba(0,0,0,0.25)",
+                                background: "rgba(255,255,255,0.03)",
                                 borderRadius: 10,
                                 padding: "14px 18px",
                                 display: "grid",
                                 gridTemplateColumns: "1fr 1fr",
                                 gap: "10px 24px",
                                 fontSize: 13,
-                                fontFamily: "var(--font-mono)",
                             }}>
                                 <div>
-                                    <span style={{ color: "var(--text-dim)", display: "block", marginBottom: 2 }}>Error Type</span>
+                                    <span style={{ color: "var(--text-dim)", display: "block", marginBottom: 2 }}>Type</span>
                                     <span style={{
-                                        color: run.error_details.error_type === "policy_violation" ? "#ff6b6b"
-                                            : run.error_details.error_type === "loop_detected" ? "#feca57"
-                                            : run.error_details.error_type === "cost_limit_exceeded" ? "#ff9f43"
-                                            : "#a29bfe",
+                                        color: "var(--text-primary)",
                                         fontWeight: 600,
                                     }}>
-                                        {run.error_details.error_type?.replace(/_/g, " ").toUpperCase()}
+                                        {run.error_details.error_type?.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase())}
                                     </span>
                                 </div>
 
                                 {run.error_details.blocked_action && (
                                     <div>
-                                        <span style={{ color: "var(--text-dim)", display: "block", marginBottom: 2 }}>Blocked Action</span>
-                                        <span style={{ color: "#dfe6e9" }}>{run.error_details.blocked_action}</span>
+                                        <span style={{ color: "var(--text-dim)", display: "block", marginBottom: 2 }}>Blocked action</span>
+                                        <span style={{ color: "var(--text-primary)" }}>{run.error_details.blocked_action}</span>
                                     </div>
                                 )}
 
                                 {run.error_details.rule_matched && (
                                     <div>
-                                        <span style={{ color: "var(--text-dim)", display: "block", marginBottom: 2 }}>Rule Matched</span>
-                                        <span style={{ color: "#74b9ff" }}>{run.error_details.rule_matched}</span>
+                                        <span style={{ color: "var(--text-dim)", display: "block", marginBottom: 2 }}>Rule matched</span>
+                                        <span style={{ color: "var(--text-primary)" }}>{run.error_details.rule_matched}</span>
                                     </div>
                                 )}
 
                                 {run.error_details.reason && (
                                     <div style={{ gridColumn: "1 / -1" }}>
                                         <span style={{ color: "var(--text-dim)", display: "block", marginBottom: 2 }}>Reason</span>
-                                        <span style={{ color: "#dfe6e9" }}>{run.error_details.reason}</span>
+                                        <span style={{ color: "var(--text-primary)" }}>{run.error_details.reason}</span>
                                     </div>
                                 )}
 
                                 {run.error_details.pattern_detected && (
                                     <div style={{ gridColumn: "1 / -1" }}>
-                                        <span style={{ color: "var(--text-dim)", display: "block", marginBottom: 2 }}>Loop Pattern</span>
-                                        <span style={{ color: "#feca57" }}>
+                                        <span style={{ color: "var(--text-dim)", display: "block", marginBottom: 2 }}>Loop pattern</span>
+                                        <span style={{ color: "var(--text-primary)" }}>
                                             [{run.error_details.pattern_detected.join(" → ")}]
                                             {run.error_details.window_size && <span style={{ color: "var(--text-dim)" }}> (window: {run.error_details.window_size})</span>}
                                         </span>
@@ -242,8 +231,8 @@ export default function RunDetailPage() {
 
                                 {run.error_details.recent_actions && (
                                     <div style={{ gridColumn: "1 / -1" }}>
-                                        <span style={{ color: "var(--text-dim)", display: "block", marginBottom: 2 }}>Recent Actions</span>
-                                        <span style={{ color: "#b2bec3", wordBreak: "break-all" }}>
+                                        <span style={{ color: "var(--text-dim)", display: "block", marginBottom: 2 }}>Recent actions</span>
+                                        <span style={{ color: "var(--text-secondary)", wordBreak: "break-all" }}>
                                             {run.error_details.recent_actions.join(" → ")}
                                         </span>
                                     </div>
@@ -251,8 +240,8 @@ export default function RunDetailPage() {
 
                                 {run.error_details.current_cost !== undefined && run.error_details.max_cost !== undefined && (
                                     <div>
-                                        <span style={{ color: "var(--text-dim)", display: "block", marginBottom: 2 }}>Cost at Termination</span>
-                                        <span style={{ color: "#ff9f43" }}>
+                                        <span style={{ color: "var(--text-dim)", display: "block", marginBottom: 2 }}>Spend when stopped</span>
+                                        <span style={{ color: "var(--text-primary)" }}>
                                             ${run.error_details.current_cost.toFixed(4)} / ${run.error_details.max_cost.toFixed(2)} limit
                                         </span>
                                     </div>
@@ -260,8 +249,8 @@ export default function RunDetailPage() {
 
                                 {run.error_details.step_number && (
                                     <div>
-                                        <span style={{ color: "var(--text-dim)", display: "block", marginBottom: 2 }}>Terminated at Step</span>
-                                        <span style={{ color: "#dfe6e9" }}>{run.error_details.step_number}</span>
+                                        <span style={{ color: "var(--text-dim)", display: "block", marginBottom: 2 }}>Stopped at step</span>
+                                        <span style={{ color: "var(--text-primary)" }}>{run.error_details.step_number}</span>
                                     </div>
                                 )}
                             </div>
@@ -275,10 +264,10 @@ export default function RunDetailPage() {
                 style={{ marginTop: 8 }}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
-                transition={{ delay: 0.4 }}
+                transition={{ delay: 0.05 }}
             >
-                <h2 className="page-title" style={{ fontSize: 20 }}>Execution Timeline</h2>
-                <p className="page-subtitle">Step-by-step agent execution trace</p>
+                <h2 className="page-title" style={{ fontSize: 20 }}>Steps</h2>
+                <p className="page-subtitle">What the agent did, in order.</p>
             </motion.div>
 
             <StepTimeline steps={run.steps} />
