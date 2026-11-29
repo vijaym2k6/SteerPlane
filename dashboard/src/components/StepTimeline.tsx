@@ -95,7 +95,7 @@ export default function StepTimeline({ steps }: StepTimelineProps) {
                         className="timeline-content"
                         whileHover={{
                             x: 6,
-                            boxShadow: "0 0 40px rgba(124, 58, 237, 0.12)",
+                            boxShadow: "0 0 40px rgba(110, 96, 210, 0.12)",
                             borderColor: "rgba(120, 90, 255, 0.3)",
                             transition: { duration: 0.25 },
                         }}

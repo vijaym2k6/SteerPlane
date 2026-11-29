@@ -37,7 +37,7 @@ export default function DemoNotice() {
                     fontSize: 11,
                     fontWeight: 700,
                     letterSpacing: "0.08em",
-                    color: "#0b1120",
+                    color: "#0a0c12",
                     background: "#f59e0b",
                     padding: "2px 9px",
                     borderRadius: 6,

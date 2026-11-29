@@ -87,7 +87,7 @@ export default function DashboardPage() {
                         variants={fadeUp}
                         whileHover={{
                             y: -3,
-                            boxShadow: "0 0 40px rgba(124, 58, 237, 0.15)",
+                            boxShadow: "0 0 40px rgba(110, 96, 210, 0.15)",
                             borderColor: "rgba(120, 90, 255, 0.3)",
                             transition: { duration: 0.25 },
                         }}

@@ -1,0 +1,121 @@
+/* ═══════════════════════════════════════════════════════════════
+   Dusk: the same look as steerplane.com.
+   Wix Madefor type, a near-black blue base, lavender accent, glass
+   cards and rounded-rectangle controls. Loaded after globals.css,
+   so the tokens here win. The STEERPLANE wordmark keeps Orbitron.
+   ═══════════════════════════════════════════════════════════════ */
+
+:root {
+  --bg-base: #0a0c12;
+  --bg-primary: #12151c;
+  --bg-secondary: #1c1f28;
+  --bg-card: rgba(23, 26, 34, 0.62);
+  --bg-card-solid: #12151c;
+  --bg-card-hover: rgba(30, 34, 44, 0.72);
+  --bg-elevated: rgba(255, 255, 255, 0.05);
+  --bg-glass: rgba(255, 255, 255, 0.03);
+
+  --text-primary: #f4f1ed;
+  --text-secondary: #c7cbd1;
+  --text-dim: #999fa9;
+  --text-muted: #757b84;
+
+  --border-color: rgba(255, 255, 255, 0.08);
+  --border-hover: rgba(255, 255, 255, 0.16);
+  --border-glow: rgba(160, 176, 244, 0.45);
+
+  --accent-start: #a0b0f4;
+  --accent-mid: #a0b0f4;
+  --accent-end: #b9c7ff;
+  --accent-bright: #a0b0f4;
+  --accent-ink: #0f1223;
+  --accent-glow: rgba(88, 103, 200, 0.28);
+  --accent-glow-strong: rgba(88, 103, 200, 0.42);
+  --icy: #f4f1ed;
+  --icy-glow: rgba(160, 176, 244, 0.14);
+  --navy: #f4f1ed;
+
+  --r-sm: 10px;
+  --r-md: 14px;
+  --r-lg: 20px;
+  --r-xl: 20px;
+  --r-full: 10px; /* no pill shapes, same as the website */
+
+  --edge-lit: rgba(255, 255, 255, 0.10);
+  --hair: rgba(255, 255, 255, 0.08);
+  --shadow-glow: 0 0 30px var(--accent-glow);
+  --shadow-glow-strong: 0 0 40px var(--accent-glow-strong);
+}
+
+/* The font variables are set on <body> by next/font, so the tokens that use them live there too. */
+body {
+  --font-sans: var(--dk-font-body), ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-display: var(--dk-font-display), ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--font-sans);
+}
+
+/* Headings: Wix Madefor Display, medium weight, tight tracking. */
+h1, h2, h3, .page-title, .h-display, .hero-title, .section-title {
+  font-family: var(--font-display);
+  font-weight: 500;
+  letter-spacing: -0.025em;
+}
+.page-title { font-size: 2rem; line-height: 1.1; }
+
+/* The wordmark stays as it is on the website. */
+html body .navbar-logo-text { font-family: 'Orbitron', sans-serif; letter-spacing: 4px; }
+
+/* Ambient orbs: one soft lavender glow instead of three blue ones. */
+.bg-orb-1, .bg-orb-2, .bg-orb-3 { background: rgba(88, 103, 200, 0.35) !important; opacity: 0.18; }
+.bg-orb-3 { display: none; }
+
+/* ─── Buttons ─── */
+html body .btn-primary, html body .home .btn-primary {
+  background: #a0b0f4;
+  color: #0f1223;
+  border: 1px solid #a0b0f4;
+  border-radius: 10px;
+  font-family: var(--font-sans);
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  filter: none;
+}
+html body .btn-primary:hover:not(:disabled), html body .home .btn-primary:hover {
+  background: #b9c7ff;
+  border-color: #b9c7ff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  transform: none;
+  filter: none;
+}
+html body .btn-secondary, html body .home .btn-secondary {
+  background: transparent;
+  color: var(--text-primary);
+  border: 1px solid var(--border-hover);
+  border-radius: 10px;
+  font-family: var(--font-sans);
+}
+html body .btn-secondary:hover { border-color: rgba(255, 255, 255, 0.32); background: rgba(255, 255, 255, 0.04); transform: none; }
+
+/* ─── Glass surfaces: lit top edge plus a hairline ─── */
+.stat-card, .card, .panel, .table-container, .run-table-container, .policy-card, .key-card, .glass-card, .modal, .modal-content {
+  -webkit-backdrop-filter: blur(22px) saturate(1.35);
+  backdrop-filter: blur(22px) saturate(1.35);
+  box-shadow: inset 0 1px 0 var(--edge-lit), 0 30px 60px -28px rgba(5, 6, 12, 0.6);
+}
+
+/* Inputs read as Dusk controls. */
+input, select, textarea { font-family: var(--font-sans); }
+input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible {
+  outline: 2px solid #a0b0f4;
+  outline-offset: 2px;
+}
+
+/* Code keeps the monospace font. */
+code, pre, kbd, .mono { font-family: var(--font-mono); }
+
+/* Text selection in the accent. */
+::selection { background: rgba(160, 176, 244, 0.32); color: #f4f1ed; }
+
+/* Home hero: medium weight, like the website. */
+html body .home .h-display { font-family: var(--font-display); font-weight: 500; letter-spacing: -0.03em; }
+html body .home .navbar-logo-text { font-family: 'Orbitron', sans-serif; }

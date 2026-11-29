@@ -25,8 +25,8 @@ export default function DemoBanner() {
                 fontSize: 13,
                 color: "#dbe6fb",
                 background:
-                    "linear-gradient(90deg, rgba(29,78,216,0.22) 0%, rgba(37,99,235,0.16) 50%, rgba(29,78,216,0.22) 100%)",
-                borderBottom: "1px solid rgba(147,197,253,0.18)",
+                    "linear-gradient(90deg, rgba(69, 80, 182,0.22) 0%, rgba(88, 103, 200,0.16) 50%, rgba(69, 80, 182,0.22) 100%)",
+                borderBottom: "1px solid rgba(160, 176, 244,0.18)",
                 backdropFilter: "blur(12px)",
                 WebkitBackdropFilter: "blur(12px)",
             }}
@@ -36,8 +36,8 @@ export default function DemoBanner() {
                     width: 8,
                     height: 8,
                     borderRadius: "50%",
-                    background: "#60a5fa",
-                    boxShadow: "0 0 10px #60a5fa",
+                    background: "#a0b0f4",
+                    boxShadow: "0 0 10px #a0b0f4",
                     flexShrink: 0,
                 }}
             />
@@ -55,8 +55,8 @@ export default function DemoBanner() {
                     textDecoration: "none",
                     padding: "4px 12px",
                     borderRadius: 6,
-                    border: "1px solid rgba(147,197,253,0.35)",
-                    background: "rgba(59,130,246,0.25)",
+                    border: "1px solid rgba(160, 176, 244,0.35)",
+                    background: "rgba(88, 103, 200,0.25)",
                     whiteSpace: "nowrap",
                 }}
             >
@@ -66,7 +66,7 @@ export default function DemoBanner() {
                 href={GITHUB_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                style={{ color: "#93c5fd", textDecoration: "none", whiteSpace: "nowrap" }}
+                style={{ color: "#b9c7ff", textDecoration: "none", whiteSpace: "nowrap" }}
             >
                 GitHub
             </a>
