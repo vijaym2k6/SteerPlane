@@ -86,6 +86,9 @@ export class RunManager {
   public readonly loopDetector: LoopDetector;
   public readonly costTracker: CostTracker;
   public readonly policyEngine: PolicyEngine;
+  /** Policies saved on the server (dashboard / REST), loaded in start(). */
+  public serverPolicies: Array<[string, PolicyEngine]> = [];
+  private readonly approvalCallback: PolicyEngineOptions["approvalCallback"];
 
   public status: string = "pending";
   public startTime: number = 0;
@@ -115,6 +118,7 @@ export class RunManager {
     this.loopDetector = new LoopDetector(opts.loopWindowSize ?? 8);
     this.costTracker = new CostTracker(opts.maxCostUsd ?? 50.0, opts.model ?? "default");
     this.policyEngine = new PolicyEngine(opts.policy);
+    this.approvalCallback = opts.policy?.approvalCallback;
   }
 
   /** Start the run. Call this before logging any steps. */
@@ -143,6 +147,38 @@ export class RunManager {
       this.costTracker.maxCostUsd,
       this.maxSteps
     );
+    await this.loadServerPolicies();
+  }
+
+  /** Fetch active dashboard/REST policies. Without the API, code rules only. */
+  private async loadServerPolicies(): Promise<void> {
+    const loaded: Array<[string, PolicyEngine]> = [];
+    for (const p of (await this.client.getPolicies()) ?? []) {
+      if (!p || typeof p !== "object") continue;
+      const rateLimits = (p.rate_limits ?? []).filter(
+        (r) =>
+          r &&
+          typeof r.pattern === "string" &&
+          Number.isFinite(Number(r.max_count)) &&
+          Number.isFinite(Number(r.window_seconds))
+      );
+      const engine = new PolicyEngine({
+        allowedActions: [...(p.allowed_actions ?? [])],
+        deniedActions: [...(p.denied_actions ?? [])],
+        rateLimits: rateLimits.map((r) => ({
+          pattern: r.pattern,
+          max_count: Number(r.max_count),
+          window_seconds: Number(r.window_seconds),
+        })),
+        requireApproval: [...(p.require_approval ?? [])],
+        approvalCallback: this.approvalCallback,
+      });
+      if (engine.hasRules) loaded.push([String(p.name ?? p.id ?? "server"), engine]);
+    }
+    this.serverPolicies = loaded;
+    if (loaded.length > 0 && this.logToConsole) {
+      console.log(`   Server policies: ${loaded.map(([n]) => n).join(", ")}`);
+    }
   }
 
   /**
@@ -169,12 +205,17 @@ export class RunManager {
     }
 
     // 0. Policy check (before any counters are updated)
-    if (this.policyEngine.hasRules) {
+    const engines: Array<[string, PolicyEngine]> = [];
+    if (this.policyEngine.hasRules) engines.push(["code", this.policyEngine]);
+    engines.push(...this.serverPolicies);
+    for (const [source, engine] of engines) {
       try {
-        await this.policyEngine.check(opts.action, opts.metadata);
+        await engine.check(opts.action, opts.metadata);
       } catch (err) {
         if (err instanceof PolicyViolationError) {
-          await this.terminate(`policy:${err.rule}`);
+          const rule = source === "code" ? err.rule : `${err.rule} (server policy '${source}')`;
+          await this.terminate(`policy:${rule}`);
+          if (source !== "code") throw new PolicyViolationError(err.action, rule, err.reason);
         }
         throw err;
       }

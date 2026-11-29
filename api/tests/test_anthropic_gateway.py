@@ -94,10 +94,14 @@ def env(monkeypatch):
     state = {"upstream": Upstream(lambda r: httpx.Response(200, json=MESSAGE))}
     real_client = httpx.AsyncClient
 
-    def make_client(**kwargs):
-        return real_client(transport=httpx.MockTransport(state["upstream"]), **kwargs)
+    class MockedAsyncClient(real_client):
+        # A class, not a factory: libraries such as openai isinstance-check it.
+        def __init__(self, **kwargs):
+            super().__init__(
+                transport=httpx.MockTransport(lambda r: state["upstream"](r)), **kwargs
+            )
 
-    monkeypatch.setattr(httpx, "AsyncClient", make_client)
+    monkeypatch.setattr(httpx, "AsyncClient", MockedAsyncClient)
     app.dependency_overrides[get_db] = lambda: db
 
     class Env:
@@ -512,16 +516,279 @@ def test_models_list_rejects_an_unknown_key(env):
 # --- OpenAI route: no silent tool loss --------------------------------------------
 
 
-def test_openai_route_refuses_claude_with_tools(env):
-    response = env.client.post(
+# --- OpenAI-format /chat/completions with a Claude model --------------------
+
+OPENAI_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": "Weather for a city",
+            "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+        },
+    }
+]
+
+
+def _chat(env, body):
+    return env.client.post(
         "/gateway/v1/chat/completions",
         headers={"Authorization": f"Bearer {SP_KEY}", "X-LLM-API-Key": ANT_KEY},
-        json={
+        json=body,
+    )
+
+
+def test_openai_route_translates_tools_and_tool_results_for_claude(env):
+    tool_message = {
+        "id": "msg_tool",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-opus-4-6",
+        "content": [
+            {"type": "text", "text": "Checking."},
+            {"type": "tool_use", "id": "toolu_1", "name": "get_weather", "input": {"city": "Pune"}},
+        ],
+        "stop_reason": "tool_use",
+        "usage": {"input_tokens": 50, "output_tokens": 20},
+    }
+    env.set_upstream(lambda r: httpx.Response(200, json=tool_message))
+    response = _chat(
+        env,
+        {
+            "model": "claude-opus-4-6",
+            "messages": [
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "Weather in Pune?"},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "toolu_0",
+                            "type": "function",
+                            "function": {"name": "get_weather", "arguments": '{"city": "Goa"}'},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "toolu_0", "content": "31C"},
+            ],
+            "tools": OPENAI_TOOLS,
+            "tool_choice": "required",
+            "max_tokens": 200,
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    sent = json.loads(env.upstream.requests[0].content)
+    assert str(env.upstream.requests[0].url) == "https://api.anthropic.com/v1/messages"
+    assert sent["system"] == [{"type": "text", "text": "Be brief."}]
+    assert sent["max_tokens"] == 200
+    assert sent["tools"] == [
+        {
+            "name": "get_weather",
+            "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}},
+            "description": "Weather for a city",
+        }
+    ]
+    assert sent["tool_choice"] == {"type": "any"}
+    assert sent["messages"] == [
+        {"role": "user", "content": [{"type": "text", "text": "Weather in Pune?"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_0",
+                    "name": "get_weather",
+                    "input": {"city": "Goa"},
+                }
+            ],
+        },
+        {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "toolu_0", "content": "31C"}],
+        },
+    ]
+
+    choice = response.json()["choices"][0]
+    assert choice["finish_reason"] == "tool_calls"
+    assert choice["message"]["content"] == "Checking."
+    assert choice["message"]["tool_calls"] == [
+        {
+            "id": "toolu_1",
+            "type": "function",
+            "function": {"name": "get_weather", "arguments": '{"city": "Pune"}'},
+        }
+    ]
+    assert response.json()["usage"]["prompt_tokens"] == 50
+
+
+def _claude_sse(events):
+    body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
+    return httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
+
+
+CHAT_STREAM_EVENTS = [
+    {
+        "type": "message_start",
+        "message": {
+            "id": "msg_s",
+            "model": "claude-opus-4-6",
+            "usage": {"input_tokens": 40, "output_tokens": 1},
+        },
+    },
+    {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+    {"type": "ping"},
+    {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hi"}},
+    {"type": "content_block_stop", "index": 0},
+    {
+        "type": "content_block_start",
+        "index": 1,
+        "content_block": {"type": "tool_use", "id": "toolu_9", "name": "get_weather", "input": {}},
+    },
+    {
+        "type": "content_block_delta",
+        "index": 1,
+        "delta": {"type": "input_json_delta", "partial_json": '{"city": '},
+    },
+    {
+        "type": "content_block_delta",
+        "index": 1,
+        "delta": {"type": "input_json_delta", "partial_json": '"Pune"}'},
+    },
+    {"type": "content_block_stop", "index": 1},
+    {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 30}},
+    {"type": "message_stop"},
+]
+
+
+def _chunks(text):
+    lines = [line[6:] for line in text.splitlines() if line.startswith("data: ")]
+    assert lines[-1] == "[DONE]"
+    return [json.loads(line) for line in lines[:-1]]
+
+
+def test_openai_route_streams_claude_as_openai_chunks(env):
+    env.set_upstream(lambda r: _claude_sse(CHAT_STREAM_EVENTS))
+    response = _chat(
+        env,
+        {
+            "model": "claude-opus-4-6",
+            "messages": [{"role": "user", "content": "Weather?"}],
+            "tools": OPENAI_TOOLS,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert "event:" not in response.text
+    chunks = _chunks(response.text)
+    assert all(c["object"] == "chat.completion.chunk" for c in chunks)
+
+    text = "".join(c["choices"][0]["delta"].get("content") or "" for c in chunks if c["choices"])
+    assert text == "Hi"
+    calls = [
+        tc for c in chunks if c["choices"] for tc in c["choices"][0]["delta"].get("tool_calls", [])
+    ]
+    assert calls[0]["id"] == "toolu_9" and calls[0]["function"]["name"] == "get_weather"
+    assert "".join(tc["function"]["arguments"] for tc in calls) == '{"city": "Pune"}'
+    finishes = [c["choices"][0]["finish_reason"] for c in chunks if c["choices"]]
+    assert finishes[-1] == "tool_calls"
+    assert chunks[-1]["usage"] == {"prompt_tokens": 40, "completion_tokens": 30, "total_tokens": 70}
+
+    sent = json.loads(env.upstream.requests[0].content)
+    assert sent["stream"] is True and sent["tools"][0]["name"] == "get_weather"
+
+
+def test_openai_route_claude_stream_still_stops_at_cost_limit(env):
+    env.api_key.max_cost_usd = 0.0001
+    env.commit()
+    env.set_upstream(lambda r: _claude_sse(CHAT_STREAM_EVENTS))
+    response = _chat(
+        env,
+        {
+            "model": "claude-opus-4-6",
+            "messages": [{"role": "user", "content": "Weather?"}],
+            "stream": True,
+        },
+    )
+    assert response.status_code == 200
+    data = [line[6:] for line in response.text.splitlines() if line.startswith("data: ")]
+    assert data[-1] == "[DONE]"
+    assert json.loads(data[-2])["error"]["code"] == "cost_limit_exceeded"
+    assert '"Hi"' not in response.text
+
+
+def test_openai_route_rejects_what_claude_cannot_take(env):
+    response = _chat(
+        env,
+        {
             "model": "claude-opus-4-6",
             "messages": [{"role": "user", "content": "hi"}],
-            "tools": [{"type": "function", "function": {"name": "f", "parameters": {}}}],
+            "tools": [{"type": "code_interpreter"}],
         },
     )
     assert response.status_code == 400
-    assert "/gateway/v1/messages" in response.json()["detail"]
+    assert "Claude" in response.json()["detail"]
     assert env.upstream.requests == []
+
+
+def test_openai_python_client_reads_claude_tool_calls_and_streams(env):
+    openai = pytest.importorskip("openai")
+    client = openai.OpenAI(
+        api_key=SP_KEY,
+        base_url="http://testserver/gateway/v1",
+        default_headers={"X-LLM-API-Key": ANT_KEY},
+        http_client=env.client,
+    )
+
+    env.set_upstream(lambda r: _claude_sse(CHAT_STREAM_EVENTS))
+    stream = client.chat.completions.create(
+        model="claude-opus-4-6",
+        messages=[{"role": "user", "content": "Weather?"}],
+        tools=OPENAI_TOOLS,
+        stream=True,
+    )
+    text, args, names, finish = "", "", [], None
+    for chunk in stream:
+        if not chunk.choices:
+            continue
+        delta = chunk.choices[0].delta
+        text += delta.content or ""
+        for tc in delta.tool_calls or []:
+            if tc.function.name:
+                names.append(tc.function.name)
+            args += tc.function.arguments or ""
+        finish = chunk.choices[0].finish_reason or finish
+    assert (text, names, json.loads(args), finish) == (
+        "Hi",
+        ["get_weather"],
+        {"city": "Pune"},
+        "tool_calls",
+    )
+
+    env.set_upstream(
+        lambda r: httpx.Response(
+            200,
+            json={
+                "id": "msg_x",
+                "model": "claude-opus-4-6",
+                "content": [
+                    {"type": "tool_use", "id": "toolu_2", "name": "get_weather", "input": {}}
+                ],
+                "stop_reason": "tool_use",
+                "usage": {"input_tokens": 5, "output_tokens": 5},
+            },
+        )
+    )
+    reply = client.chat.completions.create(
+        model="claude-opus-4-6",
+        messages=[{"role": "user", "content": "Weather?"}],
+        tools=OPENAI_TOOLS,
+    )
+    call = reply.choices[0].message.tool_calls[0]
+    assert (call.id, call.function.name, call.function.arguments) == (
+        "toolu_2",
+        "get_weather",
+        "{}",
+    )

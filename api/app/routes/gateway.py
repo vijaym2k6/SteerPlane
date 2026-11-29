@@ -24,6 +24,12 @@ from ..services.gateway_service import (
     normalize_model_name,
     persist_gateway_request,
 )
+from ..services.anthropic_translate import (
+    StreamTranslator,
+    TranslationError,
+    anthropic_to_openai,
+    openai_to_anthropic,
+)
 from ..services.stream_usage import AnthropicStreamUsage
 from ..services.usage_cost import anthropic_usage
 
@@ -163,17 +169,6 @@ async def chat_completions(request: Request, db: Session = Depends(get_db)):
         provider = _detect_provider(model)
         provider_url = _get_provider_url(provider)
 
-    if provider == "anthropic" and (body.get("tools") or body.get("functions")):
-        # This route translates only plain chat to Claude. Dropping the tools
-        # silently would leave an agent that thinks it called them.
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "Tool calls aren't translated to Claude on /chat/completions. "
-                "Use /gateway/v1/messages (Anthropic format) for Claude with tools."
-            ),
-        )
-
     start_time = time.time()
 
     if provider == "anthropic":
@@ -183,28 +178,14 @@ async def chat_completions(request: Request, db: Session = Depends(get_db)):
             "Content-Type": "application/json",
         }
 
-        system_msg = None
-        anthropic_messages = []
-        for msg in messages:
-            if msg.get("role") == "system":
-                system_msg = msg.get("content", "")
-            else:
-                anthropic_messages.append(
-                    {
-                        "role": msg["role"],
-                        "content": msg.get("content", ""),
-                    }
-                )
-
-        proxy_body = {
-            "model": model,
-            "messages": anthropic_messages,
-            "max_tokens": body.get("max_tokens", 4096),
-        }
-        if system_msg:
-            proxy_body["system"] = system_msg
-        if body.get("temperature") is not None:
-            proxy_body["temperature"] = body["temperature"]
+        # Messages, system prompt, tools, tool calls and tool results are all
+        # translated, so an OpenAI client's tool loop works against Claude.
+        try:
+            proxy_body = openai_to_anthropic(body, model)
+        except TranslationError as exc:
+            raise HTTPException(
+                status_code=400, detail=f"Can't send this to Claude: {exc}"
+            ) from exc
 
         target_url = f"{provider_url}/v1/messages"
     else:
@@ -238,6 +219,7 @@ async def chat_completions(request: Request, db: Session = Depends(get_db)):
                 start_time=start_time,
                 provider=provider,
                 owns_client=owns_client,
+                include_usage=bool((body.get("stream_options") or {}).get("include_usage")),
             )
         try:
             if provider == "anthropic":
@@ -309,28 +291,7 @@ async def chat_completions(request: Request, db: Session = Depends(get_db)):
         input_tokens = call_usage.prompt_tokens if call_usage else 0
         output_tokens = call_usage.output_tokens if call_usage else 0
 
-        content_text = ""
-        for block in response_data.get("content", []):
-            if block.get("type") == "text":
-                content_text += block.get("text", "")
-
-        response_data = {
-            "id": response_data.get("id", ""),
-            "object": "chat.completion",
-            "model": response_data.get("model", model),
-            "choices": [
-                {
-                    "index": 0,
-                    "message": {"role": "assistant", "content": content_text},
-                    "finish_reason": response_data.get("stop_reason", "stop"),
-                }
-            ],
-            "usage": {
-                "prompt_tokens": input_tokens,
-                "completion_tokens": output_tokens,
-                "total_tokens": input_tokens + output_tokens,
-            },
-        }
+        response_data = anthropic_to_openai(response_data, model, input_tokens, output_tokens)
     else:
         usage = response_data.get("usage", {})
         input_tokens = usage.get("prompt_tokens", 0)
@@ -392,6 +353,7 @@ async def _handle_streaming(
     start_time: float,
     provider: str = "openai",
     owns_client: bool = True,
+    include_usage: bool = False,
 ):
     """
     Handle streaming LLM responses with real-time chunk forwarding.
@@ -401,7 +363,8 @@ async def _handle_streaming(
     - Token counts are accumulated during the stream
     - If cost ceiling is exceeded mid-stream, the stream is killed and a
       termination event is injected
-    - Works with both OpenAI (data: {...}) and Anthropic (content_block_delta) formats
+    - Works with OpenAI and Anthropic upstreams; Claude's events are converted
+      to OpenAI ``chat.completion.chunk`` lines for the client
     """
     import json as _json
 
@@ -443,6 +406,7 @@ async def _handle_streaming(
         "chunks_forwarded": 0,
     }
     anthropic_meter = AnthropicStreamUsage() if provider == "anthropic" else None
+    translator = StreamTranslator(model, include_usage) if provider == "anthropic" else None
 
     # Pre-compute cost ceiling for mid-stream check
     cost_limit = svc.get_session_cost_limit(api_key, session)
@@ -459,16 +423,24 @@ async def _handle_streaming(
                 # check must come before the `data:` check — otherwise Anthropic
                 # chunks fall into the OpenAI parser, usage is never extracted,
                 # and the mid-stream cost kill (below) can never fire for Claude.
+                out_lines = [line]
                 if provider == "anthropic":
+                    # `event:` lines are dropped: the client gets OpenAI chunks.
+                    out_lines = []
                     if line.startswith("data: "):
                         try:
-                            anthropic_meter.observe(_json.loads(line[6:]))
+                            event = _json.loads(line[6:])
                         except ValueError:
-                            pass
-                        current = anthropic_meter.usage
-                        stream_state["input_tokens"] = current.prompt_tokens
-                        stream_state["output_tokens"] = current.output_tokens
-                    # `event:` lines carry no usable usage payload; forward as-is.
+                            event = None
+                        if isinstance(event, dict):
+                            anthropic_meter.observe(event)
+                            current = anthropic_meter.usage
+                            stream_state["input_tokens"] = current.prompt_tokens
+                            stream_state["output_tokens"] = current.output_tokens
+                            out_lines = [
+                                f"data: {_json.dumps(c)}"
+                                for c in translator.feed(event, anthropic_meter.usage)
+                            ]
                 else:
                     # --- OpenAI SSE format ---
                     if line.startswith("data: "):
@@ -532,8 +504,12 @@ async def _handle_streaming(
                     break
 
                 # Forward the chunk immediately
-                stream_state["chunks_forwarded"] += 1
-                yield f"{line}\n\n"
+                for out in out_lines:
+                    stream_state["chunks_forwarded"] += 1
+                    yield f"{out}\n\n"
+
+            if translator is not None and not stream_state["terminated_mid_stream"]:
+                yield "data: [DONE]\n\n"
 
         finally:
             # Log the completed (or terminated) stream. Before the awaits below: a

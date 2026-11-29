@@ -5,6 +5,18 @@
  * Uses native fetch (Node 18+). Gracefully degrades if API is unreachable.
  */
 
+const SDK_VERSION = "1.2.0";
+
+/** A policy saved on the server (dashboard or REST API). */
+export interface ServerPolicy {
+  id?: string;
+  name?: string;
+  allowed_actions?: string[];
+  denied_actions?: string[];
+  rate_limits?: { pattern: string; max_count: number; window_seconds: number }[];
+  require_approval?: string[];
+}
+
 export class SteerPlaneClient {
   private readonly apiUrl: string;
   private readonly apiKey: string | undefined;
@@ -27,7 +39,7 @@ export class SteerPlaneClient {
     const url = `${this.apiUrl}${path}`;
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
-      "User-Agent": "SteerPlane-SDK-TS/1.1.5",
+      "User-Agent": `SteerPlane-SDK-TS/${SDK_VERSION}`,
     };
     if (this.apiKey) {
       headers["Authorization"] = `Bearer ${this.apiKey}`;
@@ -163,6 +175,44 @@ export class SteerPlaneClient {
     metadata?: Record<string, unknown>;
   }) {
     return this.request("POST", "/approvals/request", body);
+  }
+
+  /**
+   * Active server policies (dashboard / REST), or null if unavailable.
+   * An older API without `/sdk/policy` answers 404, which means "none".
+   */
+  async getPolicies(): Promise<ServerPolicy[] | null> {
+    if (!this.apiAvailable) return null;
+    const headers: Record<string, string> = {
+      "User-Agent": `SteerPlane-SDK-TS/${SDK_VERSION}`,
+    };
+    if (this.apiKey) headers["Authorization"] = `Bearer ${this.apiKey}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const response = await fetch(`${this.apiUrl}/sdk/policy`, {
+        headers,
+        signal: controller.signal,
+      });
+      if (response.status === 404) return null;
+      if (!response.ok) {
+        console.warn(`⚠️  Could not load server policies: HTTP ${response.status}`);
+        return null;
+      }
+      const body = (await response.json()) as { policies?: unknown };
+      return Array.isArray(body.policies) ? (body.policies as ServerPolicy[]) : null;
+    } catch (err: unknown) {
+      if (!(err instanceof Error && err.name === "AbortError")) {
+        this.apiAvailable = false;
+        console.warn(
+          `⚠️  SteerPlane API not reachable at ${this.apiUrl}. ` +
+            `Running in offline mode (guards still active, no dashboard data).`
+        );
+      }
+      return null;
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   async getApproval(approvalId: string) {
