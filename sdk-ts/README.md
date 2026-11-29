@@ -110,6 +110,11 @@ const runAgent = guard(async () => { await agent.run(); }, {
 `detectLoops` is accepted by `guard()`, `SteerPlane.run()`, `createRun()` and
 `new RunManager()`.
 
+## What's New in v1.2.0
+
+- **Policies saved in the dashboard now apply to runs.** When a run starts, the SDK loads every active saved policy from the API (`GET /sdk/policy`) and checks each `logStep` against it, next to `policy` in your code. A refused step names the policy. For a saved `require_approval` rule, pass `policy.approvalCallback`.
+- **Claude Code through the gateway** (`/gateway/v1/messages`), Claude prompt-cache pricing, and tool calls for Claude on the OpenAI route. These are API changes; see the main README.
+
 ## What's New in v1.1.5
 
 - **Small cost limits are shown properly.** A $0.001 ceiling used to print as "Limit: $0.00". It now prints "$0.0010". Limits of $1 or more print as before.

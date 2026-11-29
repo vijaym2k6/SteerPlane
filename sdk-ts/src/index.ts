@@ -28,7 +28,7 @@
  * @packageDocumentation
  */
 
-export const VERSION = "1.1.5";
+export const VERSION = "1.2.0";
 
 // Main APIs
 export { guard, SteerPlane, getActiveRun } from "./guard.js";

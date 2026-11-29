@@ -1,6 +1,6 @@
 # SteerPlane Documentation
 
-Welcome to the SteerPlane v1.1.5 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
+Welcome to the SteerPlane v1.2.0 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
 
 ## Documentation Pages
 
@@ -28,6 +28,15 @@ Welcome to the SteerPlane v1.1.5 documentation. **The safety layer for the AGI e
                                          │   Dashboard   │
                                          └───────────────┘
 ```
+
+## What's New in v1.2.0
+
+- **Policies saved in the dashboard now apply to runs.** When a run starts, the SDK loads every active saved policy from the API (`GET /sdk/policy`) and checks each reported step against it, next to the rules in your code. A refused step names the policy. Before, saved policies were never sent to SDK runs.
+- **`rate_limits` in `.steerplane.yml` now work with `@guard`.** They were read but not applied.
+- **`approval_callback` on its own** is kept, so it can answer a saved policy's `require_approval` rule.
+- **Claude Code through the gateway.** The API has an Anthropic-format route (`/gateway/v1/messages`), and Claude prompt-cache tokens are priced, so spend limits count them.
+- **Claude on the OpenAI route** now handles tools and tool calls, and streams come back as OpenAI chunks.
+- **Faster gateway.** It adds about 5 ms per call instead of about 950 ms (measured locally).
 
 ## What's New in v1.1.5
 

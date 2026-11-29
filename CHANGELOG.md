@@ -3,6 +3,47 @@
 All notable changes to SteerPlane are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.0]
+
+Saved policies reach SDK runs, Claude Code can run through the gateway, and the gateway is much
+faster.
+
+### Added
+- **Claude Code and the Anthropic SDKs through the gateway.** New Anthropic-format routes:
+  `/gateway/v1/messages` and `/gateway/v1/messages/count_tokens`, and `/gateway/v1/models` also
+  answers Anthropic clients. Set `ANTHROPIC_BASE_URL=<host>/gateway`, the `sk_sp_` key as
+  `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY`, and the Anthropic key in `X-LLM-API-Key`
+  (`ANTHROPIC_CUSTOM_HEADERS`). Bodies and `anthropic-*` headers are forwarded unchanged, streams
+  are relayed event by event, and upstream errors pass through. Model rules, session cost, monthly
+  budget and requests per minute are checked; a stream is stopped with an Anthropic error event at
+  the session cost limit. The repeated-prompt check does not run on this route.
+- **`GET /sdk/policy`** returns the active saved policies. It uses the same auth as `/runs`.
+- The Python and TypeScript SDKs load those policies when a run starts and check every reported
+  step against them, alongside the rules set in code. A refusal names the policy.
+
+### Fixed
+- **Saved policies did not apply to anything.** Policies created in the dashboard or REST API were
+  stored but never reached SDK runs. They now do (see Added). The gateway still applies no action
+  rules.
+- **`policy.rate_limits` in `.steerplane.yml` was ignored by `@guard`.** It is now applied.
+- **An `approval_callback` passed without any code rules was dropped.** It is now kept, so it can
+  answer a saved policy's `require_approval` rule.
+- **Claude prompt-cache tokens were not billed.** Anthropic's `input_tokens` leaves out cache reads
+  and writes, so spend limits under-counted caching agents. Cost now uses the full usage block:
+  cache writes at 1.25x (5 min) or 2x (1 h), cache reads at the model's rate, fast-mode and
+  long-context prices, 1.1x for US-only inference, and $0.01 per web search.
+- **Claude on `/gateway/v1/chat/completions` lost tool calls, and streams came back in Anthropic's
+  format.** Tools, `tool_choice`, assistant tool calls, tool results and images are now translated
+  to Anthropic's format and back, and Claude streams are converted to OpenAI
+  `chat.completion.chunk` lines with the mid-stream cost stop still in place.
+
+### Changed
+- **The gateway adds about 5 ms per call instead of about 950 ms** (local benchmark, 1,000 requests
+  against an instant fake upstream). One pooled upstream client, in-memory counters for session
+  cost, monthly cost, requests per minute and step numbers, and the database row written after the
+  response. Key revocation and run kills are still checked on every call.
+- PyPI classifier is now "Development Status :: 4 - Beta".
+
 ## [1.1.5]
 
 Small cost limits are readable in messages.
@@ -271,6 +312,7 @@ READMEs and `docs/` for the full breakdown.
 - Config file support (`.steerplane.yml`) with auto-discovery.
 - Framework integrations: LangChain, OpenAI Agents SDK, CrewAI, AutoGen.
 
+[1.2.0]: https://github.com/vijaym2k6/SteerPlane/releases/tag/v1.2.0
 [1.1.5]: https://github.com/vijaym2k6/SteerPlane/releases/tag/v1.1.5
 [1.1.4]: https://github.com/vijaym2k6/SteerPlane/releases/tag/v1.1.4
 [1.1.3]: https://github.com/vijaym2k6/SteerPlane/releases/tag/v1.1.3

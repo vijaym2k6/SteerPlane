@@ -25,7 +25,7 @@ Usage:
     run.end()
 """
 
-__version__ = "1.1.5"
+__version__ = "1.2.0"
 
 from .guard import guard, SteerPlane
 from .runtime_context import get_active_run
