@@ -2,7 +2,7 @@
 
 **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents.
 
-> Cost limits · Loop detection · Policy engine · Human approval callbacks · SSE streaming gateway · Zero dependencies
+> Cost limits · Loop detection · Action rules · Approval callbacks · Gateway · Zero dependencies
 
 [![npm](https://img.shields.io/npm/v/steerplane?style=flat-square&color=3B82F6&label=npm)](https://www.npmjs.com/package/steerplane)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](https://github.com/vijaym2k6/SteerPlane/blob/main/LICENSE)
@@ -16,9 +16,9 @@ npm install steerplane
 
 ## Quick Start
 
-### Option 1: Gateway Mode (Zero Code Changes)
+### Option 1: Gateway Mode
 
-Point your OpenAI client to SteerPlane. Every LLM call — including SSE streaming — is automatically monitored, rate-limited, and cost-tracked with mid-stream enforcement.
+Point your OpenAI client at the SteerPlane gateway. Model calls sent through it are checked against the key's model rules, cost limits, request rate and repeated prompts, and a streamed reply is cut when the estimated cost reaches the limit. It does not apply action rules to tool calls. See [what the gateway covers](https://github.com/vijaym2k6/SteerPlane#gateway-proxy).
 
 ```typescript
 import OpenAI from 'openai';
@@ -29,7 +29,7 @@ const client = new OpenAI({
   defaultHeaders: { 'X-LLM-API-Key': 'sk-...' }
 });
 
-// All calls are now guarded — including stream: true
+// Calls sent through the gateway are checked, including stream: true
 const stream = await client.chat.completions.create({
   model: 'gpt-4o-mini',
   messages: [{ role: 'user', content: 'Hello' }],
@@ -37,19 +37,28 @@ const stream = await client.chat.completions.create({
 });
 ```
 
-### Option 2: Higher-Order Function (Simplest)
+### Option 2: Higher-Order Function
+
+`@guard` / `guard()` starts and ends a run. It does **not** intercept your agent's calls on its own: report each step, use a framework integration, or send model calls through the gateway.
 
 ```typescript
-import { guard } from 'steerplane';
+import { guard, getActiveRun } from 'steerplane';
+
+async function callTool<T>(name: string, fn: () => Promise<T>) {
+  await getActiveRun()!.logStep({ action: name });   // checks first; throws if refused
+  return fn();
+}
 
 const runAgent = guard(
   async () => {
-    await agent.run();
+    await callTool('search_orders', searchOrders);
+    await callTool('delete_customer', deleteCustomer);   // refused, never runs
   },
   {
     agentName: 'support_bot',
     maxCostUsd: 10.00,
     maxSteps: 50,
+    policy: { deniedActions: ['delete_*'] },
   }
 );
 
@@ -169,7 +178,7 @@ docker compose up -d
 
 ### 🖥️ CLI Tool (Python SDK)
 ```bash
-pip install steerplane[cli]
+pip install "steerplane[cli]"
 steerplane status          # Check API health
 steerplane runs list       # List recent runs
 steerplane keys create     # Create gateway API key
@@ -180,7 +189,7 @@ steerplane logs --tail     # Live log stream
 
 | Feature | Description |
 |---------|-------------|
-| 🌉 **AI Gateway Proxy** | OpenAI-compatible proxy. Point your client, get instant monitoring. |
+| 🌉 **AI Gateway Proxy** | OpenAI-style `chat/completions` proxy: model rules, cost, request rate and repeated-prompt checks. |
 | 🌊 **SSE Streaming** | Real-time chunk forwarding with mid-stream cost enforcement. |
 | 🛡️ **Policy Engine** | Allow/deny rules, sliding-window rate limits, human-approval callbacks. |
 | 🔄 **Loop Detection** | Sliding-window pattern detector catches infinite agent loops. |
@@ -260,4 +269,4 @@ const runAgent = guard(async () => {
 
 ## License
 
-MIT — [Patent Pending](https://github.com/vijaym2k6/SteerPlane)
+MIT. [Patent Published, pending](https://github.com/vijaym2k6/SteerPlane/blob/main/PATENTS.md).

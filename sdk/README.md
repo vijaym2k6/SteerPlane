@@ -2,7 +2,7 @@
 
 **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents.
 
-> Cost limits · Loop detection · Policy engine · Human approval callbacks · SSE streaming gateway · CLI · Docker · 4 framework integrations
+> Cost limits · Loop detection · Action rules · Approval callbacks · Gateway · CLI · Docker · 4 framework integrations
 
 [![PyPI](https://img.shields.io/pypi/v/steerplane?style=flat-square&color=3B82F6&label=PyPI)](https://pypi.org/project/steerplane/)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](https://github.com/vijaym2k6/SteerPlane/blob/main/LICENSE)
@@ -12,15 +12,15 @@
 
 ```bash
 pip install steerplane            # Core SDK
-pip install steerplane[cli]       # + CLI tool
-pip install steerplane[all]       # + CLI + YAML config + LangChain
+pip install "steerplane[cli]"     # + CLI tool
+pip install "steerplane[all]"     # + CLI + YAML config + LangChain
 ```
 
 ## Quick Start
 
-### Option 1: Gateway Mode (Zero Code Changes)
+### Option 1: Gateway Mode
 
-Point your existing OpenAI client to SteerPlane. Every LLM call is automatically monitored, rate-limited, and cost-tracked — including SSE streaming with mid-stream cost enforcement.
+Point your OpenAI client at the SteerPlane gateway. Model calls sent through it are checked against the key's model rules, cost limits, request rate and repeated prompts, and a streamed reply is cut when the estimated cost reaches the limit. It does not apply action rules to tool calls. See [what the gateway covers](https://github.com/vijaym2k6/SteerPlane#gateway-proxy).
 
 ```python
 import openai
@@ -31,7 +31,7 @@ client = openai.OpenAI(
     default_headers={"X-LLM-API-Key": "sk-..."}
 )
 
-# All calls — including stream=True — are now guarded.
+# Calls sent through the gateway are checked, including stream=True.
 response = client.chat.completions.create(
     model="gpt-4o-mini",
     messages=[{"role": "user", "content": "Hello"}],
@@ -41,20 +41,31 @@ response = client.chat.completions.create(
 
 ### Option 2: Decorator Mode
 
+`@guard` / `guard()` starts and ends a run. It does **not** intercept your agent's calls on its own: report each step, use a framework integration, or send model calls through the gateway.
+
 ```python
-from steerplane import guard
+from steerplane import guard, get_active_run
+
+def call_tool(name, fn):
+    run = get_active_run()
+    run.check_before_step(name)      # raises before the tool runs
+    result = fn()
+    run.log_step(name, check_policy=False)
+    return result
 
 @guard(
     agent_name="support_bot",
     max_cost_usd=10.00,
     max_steps=50,
-    denied_actions=["DROP TABLE*", "rm -rf *"],
+    denied_actions=["delete_*"],
     rate_limits=[{"pattern": "send_email", "max_count": 5, "window_seconds": 60}],
-    require_approval=["execute_trade*"]
 )
 def run_agent():
-    agent.run()
+    call_tool("search_orders", search_orders)
+    call_tool("delete_customer", delete_customer)   # refused, never runs
 ```
+
+Rules match the action name you report, not its arguments.
 
 ### Option 3: Context Manager
 
@@ -183,7 +194,7 @@ Each counts every model call and tool call as one step, and refuses a call that 
 
 | Feature | Description |
 |---------|-------------|
-| 🌉 **AI Gateway Proxy** | OpenAI-compatible proxy. Point your client, get instant monitoring. |
+| 🌉 **AI Gateway Proxy** | OpenAI-style `chat/completions` proxy: model rules, cost, request rate and repeated-prompt checks. |
 | 🌊 **SSE Streaming** | Real-time chunk forwarding with mid-stream cost enforcement. |
 | 🛡️ **Policy Engine** | Allow/deny rules, sliding-window rate limits, human-approval callbacks. |
 | 🔄 **Loop Detection** | Sliding-window pattern detector catches infinite agent loops. |
@@ -233,4 +244,4 @@ Each counts every model call and tool call as one step, and refuses a call that 
 
 ## License
 
-MIT — [Patent Pending](https://github.com/vijaym2k6/SteerPlane)
+MIT. [Patent Published, pending](https://github.com/vijaym2k6/SteerPlane/blob/main/PATENTS.md).
