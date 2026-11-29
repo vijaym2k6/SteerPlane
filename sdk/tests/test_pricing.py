@@ -32,8 +32,9 @@ def test_sdk_resolves_canonical_cost(model, input_tokens, output_tokens):
 
 
 def test_model_coverage_includes_all_providers():
-    # 106 models plus "default" (checked against the providers' pricing pages, 21 Oct 2026).
-    assert len(MODEL_PRICING) == 107
+    # 108 models plus "default" (checked against the providers' pricing pages, 21 Oct
+    # 2026; Claude Fable 5.2 and Mythos 5.2 added from Anthropic's page, 26 Nov 2026).
+    assert len(MODEL_PRICING) == 109
     for key in ("gpt-4o", "claude-4-opus", "gemini-2.0-flash", "llama-3-70b", "mistral-large"):
         assert key in MODEL_PRICING
 
