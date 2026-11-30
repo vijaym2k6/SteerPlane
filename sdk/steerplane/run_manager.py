@@ -112,6 +112,10 @@ class RunManager:
         self._termination_reason: str | None = None
         self._termination_details: dict | None = None
         self._context_token: Token | None = None
+        # Set by @guard: track OpenAI/Anthropic calls made inside this run.
+        self.auto_instrument = False
+        # Whether model-requested tool calls feed the loop detector.
+        self.auto_loop_check = False
 
     def start(self):
         """Start the run. Call this before logging any steps."""
@@ -306,6 +310,7 @@ class RunManager:
         metadata: dict | None = None,
         model: str | None = None,
         check_policy: bool = True,
+        loop_check: bool = True,
     ) -> StepEvent:
         """
         Log a step and run all guard checks.
@@ -323,6 +328,8 @@ class RunManager:
             model: Model name for cost calculation.
             check_policy: Set False if this action already went through
                 ``check_before_step``, or if policy rules do not apply to it.
+            loop_check: Set False to keep this step out of loop detection
+                (used for model calls, where the same model repeating is normal).
 
         Returns:
             The logged StepEvent.
@@ -518,7 +525,9 @@ class RunManager:
                 raise
 
         # 2. Loop detection (skipped entirely when detect_loops is False)
-        result = self.loop_detector.record_action(action) if self.detect_loops else None
+        result = (
+            self.loop_detector.record_action(action) if self.detect_loops and loop_check else None
+        )
         if result is not None and result.loop_detected:
             self._terminate(
                 "loop_detected",

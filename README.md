@@ -38,23 +38,18 @@ SteerPlane checks what it can see. There are three ways to connect it:
 
 | Way | What gets checked |
 |-----|-------------------|
-| **SDK** (Python, TypeScript) | The steps your code reports to it |
+| **Python `@guard`** | OpenAI and Anthropic client calls made inside it, and the tool calls the model asks for, automatically |
+| **SDK** (TypeScript, or Python steps you report yourself) | The steps your code reports to it |
 | **[Framework integrations](#framework-integrations)** (Python) | Model calls and tool calls, through the framework's own callbacks |
 | **[Gateway](#gateway-proxy)** | Model calls sent through it |
 
-> **Important:** `@guard` / `guard()` starts and ends a run. It does **not** intercept your agent's calls on its own. Report each step, or use an integration or the gateway.
-
-In Python, ask before a tool runs:
+In Python, wrap your agent and leave its code as it is:
 
 ```python
-from steerplane import guard, get_active_run
+from openai import OpenAI
+from steerplane import guard
 
-def call_tool(name, fn):
-    run = get_active_run()
-    run.check_before_step(name)      # raises before the tool runs
-    result = fn()
-    run.log_step(name, check_policy=False)
-    return result
+client = OpenAI()
 
 @guard(
     agent_name="support_bot",
@@ -63,8 +58,38 @@ def call_tool(name, fn):
     denied_actions=["delete_*", "sudo_*"],
 )
 def run_agent():
-    call_tool("search_orders", search_orders)
-    call_tool("delete_customer", delete_customer)   # refused, never runs
+    # your code, unchanged
+    reply = client.chat.completions.create(model="gpt-4o-mini", messages=msgs, tools=tools)
+    ...
+```
+
+Inside `@guard`, every call through the `openai` or `anthropic` client (Chat Completions, Responses, Messages; sync, async and streaming) is:
+
+- **checked before it goes out.** Once the step or cost limit is reached, the next call raises and is never sent.
+- **counted** as a step, with tokens and cost from the provider's usage.
+- **checked for tool calls.** If the model asks for a tool your policy denies (here `delete_customer`), the call raises before your code can run the tool. `require_approval` rules call your `approval_callback` with the tool's arguments.
+
+What it does **not** cover, so report these yourself or use the gateway:
+
+- the tool's own work (a tool that runs without a model asking for it, such as plain Python you call)
+- other HTTP clients or providers (raw `requests`, Gemini, Bedrock SDKs)
+- threads started inside the run (Python threads don't carry the run with them)
+- the `.stream()` helpers and `with_streaming_response`
+- cost of OpenAI streams, unless you pass `stream_options={"include_usage": True}`
+
+Turn it off with `@guard(auto_instrument=False)`, for example if you already log model calls yourself or use a framework integration (otherwise each call is counted twice).
+
+To check a tool by hand before it runs:
+
+```python
+from steerplane import get_active_run
+
+def call_tool(name, fn):
+    run = get_active_run()
+    run.check_before_step(name)      # raises before the tool runs
+    result = fn()
+    run.log_step(name, check_policy=False)
+    return result
 ```
 
 Console output (run IDs differ):

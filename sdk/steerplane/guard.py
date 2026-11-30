@@ -4,6 +4,10 @@ SteerPlane SDK — Guard Decorator
 The primary developer-facing API. Wrap any agent function with @guard
 to get automatic loop detection, cost limits, step limits, and telemetry.
 
+Calls made through the openai and anthropic Python clients inside the guarded
+function are checked and recorded automatically (see ``auto_instrument.py``).
+Other calls can be reported with ``get_active_run().log_step(...)``.
+
 Supports .steerplane.yml config file for default values.
 Explicit decorator parameters always override config file values.
 
@@ -23,6 +27,7 @@ from typing import Callable, Any
 from .run_manager import RunManager
 from .policy_engine import PolicyEngine, RateLimitSpec
 from .config_file import get_with_fallback
+from . import auto_instrument as _auto
 
 logger = logging.getLogger("steerplane")
 
@@ -49,6 +54,7 @@ def guard(
     alert_email: str | None = None,
     alert_webhook_url: str | None = None,
     detect_loops: bool | None = None,
+    auto_instrument: bool | None = None,
 ) -> Callable:
     """
     Guard decorator for agent functions.
@@ -90,6 +96,15 @@ def guard(
         detect_loops: Set False to stop loop detection from ending the run
             (for example, an agent that calls one tool over a long list).
             Cost, step, runtime and policy limits still apply. Default True.
+            Tool calls recorded by auto_instrument join loop detection only
+            when you set this to True yourself.
+        auto_instrument: Check and record calls made through the openai and
+            anthropic Python clients inside the run, with no other code.
+            Each model call is refused if the run is over a limit, then
+            recorded with its real token cost. Tool calls the model asks for
+            are checked against the action rules before your code runs them.
+            Default True. Set False if you log those calls yourself or use a
+            framework integration for the same agent.
 
     Returns:
         Decorated function with guard capabilities.
@@ -109,6 +124,8 @@ def guard(
             _model = get_with_fallback(model, "model", "default")
             _window = get_with_fallback(loop_window_size, "loop_window_size", 8)
             _detect_loops = get_with_fallback(detect_loops, "detect_loops", True)
+            _loops_set_explicitly = get_with_fallback(detect_loops, "detect_loops", None)
+            _auto_on = bool(get_with_fallback(auto_instrument, "auto_instrument", True))
             _enforcement = get_with_fallback(enforcement, "enforcement", "kill")
             _threshold = get_with_fallback(alert_threshold, "alert_threshold", 0.8)
             _timeout = get_with_fallback(alert_timeout_sec, "alert_timeout_sec", 1800)
@@ -134,7 +151,7 @@ def guard(
                     approval_callback=approval_callback,
                 )
 
-            return RunManager(
+            run = RunManager(
                 agent_name=name,
                 max_cost_usd=_cost,
                 max_steps=_steps,
@@ -153,6 +170,11 @@ def guard(
                 alert_webhook_url=_webhook,
                 detect_loops=_detect_loops,
             )
+            if _auto_on:
+                _auto.install()
+                run.auto_instrument = True
+                run.auto_loop_check = _loops_set_explicitly is True
+            return run
 
         if inspect.iscoroutinefunction(func):
             # Async agents: await the coroutine *inside* the run so the run only
@@ -161,6 +183,7 @@ def guard(
             @functools.wraps(func)
             async def async_wrapper(*args, **kwargs) -> Any:
                 run = _build_run()
+                token = _auto.bind(run) if run.auto_instrument else None
                 try:
                     run.start()
                     result = await func(*args, **kwargs)
@@ -169,6 +192,9 @@ def guard(
                 except Exception as e:
                     run.end(status="failed", error=str(e))
                     raise
+                finally:
+                    if token is not None:
+                        _auto.unbind(token)
 
             async_wrapper._steerplane_guarded = True
             return async_wrapper
@@ -176,6 +202,7 @@ def guard(
         @functools.wraps(func)
         def wrapper(*args, **kwargs) -> Any:
             run = _build_run()
+            token = _auto.bind(run) if run.auto_instrument else None
             try:
                 run.start()
                 result = func(*args, **kwargs)
@@ -184,6 +211,9 @@ def guard(
             except Exception as e:
                 run.end(status="failed", error=str(e))
                 raise
+            finally:
+                if token is not None:
+                    _auto.unbind(token)
 
         # Attach run manager accessor to the wrapper
         wrapper._steerplane_guarded = True

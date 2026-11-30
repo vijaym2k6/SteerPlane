@@ -3,6 +3,24 @@
 All notable changes to SteerPlane are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- **Python `@guard` now tracks model calls on its own.** Inside a guarded function, every call
+  through the `openai` client (Chat Completions and Responses, `create` and `parse`) or the
+  `anthropic` client (Messages `create`), sync, async and streaming, is checked against the step
+  and cost limits before it is sent, then recorded as a step with tokens and cost. Tool calls the
+  model asks for are checked against the policy before your code can run them; `require_approval`
+  rules get the tool's arguments in `approval_callback`. Once a limit stops the run, later calls
+  raise and are not sent. Repeated model calls are not treated as a loop; tool-call loop checks
+  run only when `detect_loops=True` is set explicitly.
+- **Behaviour change:** if you already call `log_step` for model calls inside `@guard`, each call
+  is now counted twice. Pass `auto_instrument=False` (or set it in `.steerplane.yml`) to keep the
+  old behaviour. Use it with framework integrations too.
+- Not covered: threads started inside the run, the `.stream()` helpers and
+  `with_streaming_response`, other HTTP clients. OpenAI streams need
+  `stream_options={"include_usage": True}` for cost. The TypeScript `guard()` is unchanged.
+
 ## [1.2.0]
 
 Saved policies reach SDK runs, Claude Code can run through the gateway, and the gateway is much

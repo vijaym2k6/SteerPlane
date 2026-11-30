@@ -43,17 +43,13 @@ response = client.chat.completions.create(
 
 ### Option 2: Decorator Mode
 
-`@guard` / `guard()` starts and ends a run. It does **not** intercept your agent's calls on its own: report each step, use a framework integration, or send model calls through the gateway.
+Wrap your agent; its code stays as it is.
 
 ```python
-from steerplane import guard, get_active_run
+from openai import OpenAI
+from steerplane import guard
 
-def call_tool(name, fn):
-    run = get_active_run()
-    run.check_before_step(name)      # raises before the tool runs
-    result = fn()
-    run.log_step(name, check_policy=False)
-    return result
+client = OpenAI()
 
 @guard(
     agent_name="support_bot",
@@ -63,11 +59,26 @@ def call_tool(name, fn):
     rate_limits=[{"pattern": "send_email", "max_count": 5, "window_seconds": 60}],
 )
 def run_agent():
-    call_tool("search_orders", search_orders)
-    call_tool("delete_customer", delete_customer)   # refused, never runs
+    reply = client.chat.completions.create(model="gpt-4o-mini", messages=msgs, tools=tools)
+    ...
 ```
 
-Rules match the action name you report, not its arguments.
+Inside `@guard`, every `openai` or `anthropic` client call (Chat Completions, Responses, Messages; sync, async and streaming) is checked against the step and cost limits **before it is sent**, counted with its tokens and cost, and checked for the tool calls the model asks for. A denied tool raises before your code can run it; a `require_approval` rule calls your `approval_callback` with the tool's arguments.
+
+Not covered: tools that run without a model asking for them, other HTTP clients or providers, threads started inside the run, the `.stream()` helpers and `with_streaming_response`, and the cost of OpenAI streams without `stream_options={"include_usage": True}`. Report those steps yourself:
+
+```python
+from steerplane import get_active_run
+
+def call_tool(name, fn):
+    run = get_active_run()
+    run.check_before_step(name)      # raises before the tool runs
+    result = fn()
+    run.log_step(name, check_policy=False)
+    return result
+```
+
+Set `@guard(auto_instrument=False)` if you already log model calls yourself or use a framework integration, so calls aren't counted twice. Rules match the action (tool) name, not its arguments.
 
 ### Option 3: Context Manager
 
