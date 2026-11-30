@@ -2,6 +2,8 @@
 
 **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents.
 
+[steerplane.com](https://www.steerplane.com) · [Guides](https://www.steerplane.com/guides) · [Docs](https://docs.steerplane.com)
+
 > Cost limits · Loop detection · Action rules · Approval callbacks · Gateway · Zero dependencies
 
 [![npm](https://img.shields.io/npm/v/steerplane?style=flat-square&color=3B82F6&label=npm)](https://www.npmjs.com/package/steerplane)
@@ -265,8 +267,17 @@ const runAgent = guard(async () => {
 - Node.js 18+
 - SteerPlane API server (for dashboard integration)
 
+## Guides
+
+- [Stop an AI agent stuck in an infinite loop](https://www.steerplane.com/guides/stop-ai-agent-infinite-loop)
+- [Cap what an AI agent can spend per run](https://www.steerplane.com/guides/cap-ai-agent-spend-per-run)
+- [Stop an AI agent sending the same email twice](https://www.steerplane.com/guides/stop-ai-agent-duplicate-actions)
+- [Put a time limit on an AI agent that ran all night](https://www.steerplane.com/guides/stop-ai-agent-running-overnight)
+- [Stop an AI agent from deleting data](https://www.steerplane.com/guides/stop-ai-agent-deleting-data)
+
 ## Links
 
+- **Website**: [steerplane.com](https://www.steerplane.com)
 - **GitHub**: [github.com/vijaym2k6/SteerPlane](https://github.com/vijaym2k6/SteerPlane)
 - **PyPI**: [pypi.org/project/steerplane](https://pypi.org/project/steerplane/)
 - **Dashboard**: `http://localhost:3000`

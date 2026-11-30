@@ -2,6 +2,8 @@
 
 **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents.
 
+[steerplane.com](https://www.steerplane.com) · [Guides](https://www.steerplane.com/guides) · [Docs](https://docs.steerplane.com)
+
 > Cost limits · Loop detection · Action rules · Approval callbacks · Gateway · CLI · Docker · 4 framework integrations
 
 [![PyPI](https://img.shields.io/pypi/v/steerplane?style=flat-square&color=3B82F6&label=PyPI)](https://pypi.org/project/steerplane/)
@@ -244,8 +246,20 @@ Each counts every model call and tool call as one step, and refuses a call that 
 | CI/CD | GitHub Actions (lint, test, Docker build) |
 | Dashboard | Next.js 16, React 19, Framer Motion |
 
+## Guides
+
+- [Stop an AI agent stuck in an infinite loop](https://www.steerplane.com/guides/stop-ai-agent-infinite-loop)
+- [Cap what an AI agent can spend per run](https://www.steerplane.com/guides/cap-ai-agent-spend-per-run)
+- [Stop an AI agent sending the same email twice](https://www.steerplane.com/guides/stop-ai-agent-duplicate-actions)
+- [Put a time limit on an AI agent that ran all night](https://www.steerplane.com/guides/stop-ai-agent-running-overnight)
+- [Stop an AI agent from deleting data](https://www.steerplane.com/guides/stop-ai-agent-deleting-data)
+- [Set a cost limit on a LangChain or LangGraph agent](https://www.steerplane.com/guides/langchain-agent-cost-limit)
+- [Limit what a CrewAI crew can spend](https://www.steerplane.com/guides/crewai-cost-limit)
+- [Put a budget on an OpenAI Agents SDK agent](https://www.steerplane.com/guides/openai-agents-sdk-budget)
+
 ## Links
 
+- **Website**: [steerplane.com](https://www.steerplane.com)
 - **GitHub**: [github.com/vijaym2k6/SteerPlane](https://github.com/vijaym2k6/SteerPlane)
 - **npm**: [npmjs.com/package/steerplane](https://www.npmjs.com/package/steerplane)
 - **Dashboard**: `http://localhost:3000`

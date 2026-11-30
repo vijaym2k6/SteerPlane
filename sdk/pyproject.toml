@@ -29,7 +29,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://steerplane.com"
+Homepage = "https://www.steerplane.com"
+Guides = "https://www.steerplane.com/guides"
 Documentation = "https://docs.steerplane.com"
 Repository = "https://github.com/vijaym2k6/SteerPlane"
 Issues = "https://github.com/vijaym2k6/SteerPlane/issues"
