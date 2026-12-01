@@ -2,17 +2,12 @@
  * Primary TypeScript SDK entrypoints.
  */
 
-import { AsyncLocalStorage } from "node:async_hooks";
-
 import { RunManager } from "./run-manager.js";
 import type { PolicyEngineOptions } from "./policy-engine.js";
+import { activeRunStorage, getActiveRun } from "./runtime-context.js";
+import { install as installAutoInstrument } from "./auto-instrument.js";
 
-const activeRunStorage = new AsyncLocalStorage<RunManager>();
-
-/** Get the currently active RunManager (if inside a guarded function). */
-export function getActiveRun(): RunManager | null {
-  return activeRunStorage.getStore() ?? null;
-}
+export { getActiveRun };
 
 export interface GuardOptions {
   agentName?: string;
@@ -33,6 +28,13 @@ export interface GuardOptions {
   alertWebhookUrl?: string;
   /** Set false to stop loop detection from ending the run. Default true. */
   detectLoops?: boolean;
+  /**
+   * Track `openai` and `@anthropic-ai/sdk` client calls made inside the guarded
+   * function: limits are checked before each call is sent, the call is counted
+   * with its tokens and cost, and tool calls the model asks for are checked
+   * against the policy. Default true. Set false if you log model calls yourself.
+   */
+  autoInstrument?: boolean;
 }
 
 export function guard<TArgs extends unknown[], TResult>(
@@ -59,6 +61,13 @@ export function guard<TArgs extends unknown[], TResult>(
       alertWebhookUrl: opts.alertWebhookUrl,
       detectLoops: opts.detectLoops,
     });
+
+    if (opts.autoInstrument ?? true) {
+      await installAutoInstrument();
+      run.autoInstrument = true;
+      // Tool-call loop checks only when detectLoops was set explicitly.
+      run.autoLoopCheck = opts.detectLoops === true;
+    }
 
     return activeRunStorage.run(run, async () => {
       try {

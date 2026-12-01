@@ -162,6 +162,10 @@ jobs:
         working-directory: sdk-ts
         run: npx tsc --noEmit
 
+      - name: Test
+        working-directory: sdk-ts
+        run: npm test
+
   # ─── Docker Build ──────────────────────────────────────────────────────
   docker:
     name: Build Docker Images

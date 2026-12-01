@@ -161,3 +161,83 @@ export function pricePerToken(model: string): { input: number; output: number } 
   const rates = MODEL_PRICING[normalizeModelName(model)] ?? MODEL_PRICING["default"];
   return { input: rates.input / PER_MILLION, output: rates.output / PER_MILLION };
 }
+
+const CACHE_WRITE_5M_MULT = 1.25;
+const CACHE_WRITE_1H_MULT = 2.0;
+const DEFAULT_CACHE_READ_MULT = 0.1;
+const WEB_SEARCH_USD_PER_REQUEST = 10.0 / 1000;
+
+function count(value: unknown): number {
+  const n = typeof value === "number" ? Math.trunc(value) : Number.parseInt(String(value ?? ""), 10);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** Token counts from an Anthropic Messages `usage` block. */
+export interface AnthropicTokens {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWrite5mTokens: number;
+  cacheWrite1hTokens: number;
+  webSearchRequests: number;
+  speed: string | null;
+}
+
+/**
+ * Read an Anthropic `usage` block, or null if it isn't one. Missing TTL split:
+ * the remainder of `cache_creation_input_tokens` counts as 5-minute writes.
+ * Same rules as `usage_cost.py` in the Python SDK and the gateway.
+ */
+export function anthropicTokens(usage: unknown): AnthropicTokens | null {
+  if (!usage || typeof usage !== "object") return null;
+  const u = usage as Record<string, unknown>;
+  const keys = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"];
+  if (!keys.some((k) => k in u)) return null;
+  const split = (u.cache_creation && typeof u.cache_creation === "object"
+    ? u.cache_creation
+    : {}) as Record<string, unknown>;
+  let write5m = count(split.ephemeral_5m_input_tokens);
+  const write1h = count(split.ephemeral_1h_input_tokens);
+  const totalWrite = count(u.cache_creation_input_tokens);
+  if (totalWrite > write5m + write1h) write5m += totalWrite - (write5m + write1h);
+  const tools = (u.server_tool_use && typeof u.server_tool_use === "object"
+    ? u.server_tool_use
+    : {}) as Record<string, unknown>;
+  return {
+    inputTokens: count(u.input_tokens),
+    outputTokens: count(u.output_tokens),
+    cacheReadTokens: count(u.cache_read_input_tokens),
+    cacheWrite5mTokens: write5m,
+    cacheWrite1hTokens: write1h,
+    webSearchRequests: count(tools.web_search_requests),
+    speed: typeof u.speed === "string" && u.speed ? u.speed : null,
+  };
+}
+
+/**
+ * USD cost of one Anthropic call, including prompt-cache reads and writes,
+ * fast mode, long-context prices and web searches.
+ */
+export function anthropicUsageCost(model: string, t: AnthropicTokens): number {
+  const rates = MODEL_PRICING[normalizeModelName(model)] ?? MODEL_PRICING["default"];
+  let inRate = rates.input;
+  let outRate = rates.output;
+  const prompt = t.inputTokens + t.cacheReadTokens + t.cacheWrite5mTokens + t.cacheWrite1hTokens;
+  if (rates.long_context && prompt > rates.long_context.threshold) {
+    inRate = rates.long_context.input;
+    outRate = rates.long_context.output;
+  }
+  if (t.speed === "fast" && rates.fast) {
+    inRate = rates.fast.input;
+    outRate = rates.fast.output;
+  }
+  const readMult = rates.cache_read_mult ?? DEFAULT_CACHE_READ_MULT;
+  const tokenCost =
+    (t.inputTokens * inRate +
+      t.cacheWrite5mTokens * inRate * CACHE_WRITE_5M_MULT +
+      t.cacheWrite1hTokens * inRate * CACHE_WRITE_1H_MULT +
+      t.cacheReadTokens * inRate * readMult +
+      t.outputTokens * outRate) /
+    PER_MILLION;
+  return Math.round((tokenCost + t.webSearchRequests * WEB_SEARCH_USD_PER_REQUEST) * 1e8) / 1e8;
+}

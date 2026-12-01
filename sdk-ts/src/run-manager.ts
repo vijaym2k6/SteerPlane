@@ -39,6 +39,13 @@ export interface LogStepOptions {
   metadata?: Record<string, unknown>;
   /** Model name for cost calculation. */
   model?: string;
+  /**
+   * Check the action against the policy rules. Default true. Pass false when
+   * `checkBeforeStep(action)` already checked it, so rate limits count once.
+   */
+  checkPolicy?: boolean;
+  /** Feed this step to the loop detector. Default true. */
+  loopCheck?: boolean;
 }
 
 export interface RunManagerOptions {
@@ -89,6 +96,11 @@ export class RunManager {
   /** Policies saved on the server (dashboard / REST), loaded in start(). */
   public serverPolicies: Array<[string, PolicyEngine]> = [];
   private readonly approvalCallback: PolicyEngineOptions["approvalCallback"];
+
+  /** Set by guard(): openai/anthropic calls inside the run are tracked. */
+  public autoInstrument: boolean = false;
+  /** Set by guard(): tool calls found by auto tracking feed the loop detector. */
+  public autoLoopCheck: boolean = false;
 
   public status: string = "pending";
   public startTime: number = 0;
@@ -189,6 +201,107 @@ export class RunManager {
    * @throws {StepLimitExceeded} If steps exceed the limit.
    * @throws {RunTerminatedError} If the run was already terminated.
    */
+  /** True once the run was stopped by a limit, a policy or from outside. */
+  get isTerminated(): boolean {
+    return this.terminated;
+  }
+
+  /**
+   * Throw if the next step must not start. Records nothing.
+   *
+   * Call it before a model call or tool call, so a run that has used up its
+   * budget is refused before the call happens rather than after it.
+   *
+   * @param action If given, checked against the policy rules. Rate limits count
+   *   this check, so pass `checkPolicy: false` to `logStep` for the same action.
+   * @param metadata Passed to the policy approval callback.
+   */
+  async checkBeforeStep(action?: string, metadata?: Record<string, unknown>): Promise<void> {
+    const stopped = this.stoppedError();
+    if (stopped) {
+      await this.end("terminated", this.terminationReason ?? undefined);
+      throw stopped;
+    }
+    if (action) await this.checkPolicies(action, metadata);
+    const limit = this.limitError(action);
+    if (limit) {
+      await this.end("terminated", this.terminationReason ?? undefined);
+      throw limit;
+    }
+  }
+
+  /**
+   * Synchronous version of `checkBeforeStep()` without the policy check, for
+   * callers that must decide before starting a request. Returns the error to
+   * throw (the run is then marked terminated), or null.
+   */
+  blockedBeforeStep(action?: string): Error | null {
+    const err = this.stoppedError() ?? this.limitError(action);
+    if (err) void this.end("terminated", this.terminationReason ?? undefined);
+    return err;
+  }
+
+  private stoppedError(): Error | null {
+    if (this.terminated) {
+      return new RunTerminatedError(this.runId, this.terminationReason ?? "Run terminated");
+    }
+    if (this.remoteTerminationReason) {
+      this.markTerminated(this.remoteTerminationReason);
+      return new RunTerminatedError(this.runId, this.remoteTerminationReason);
+    }
+    return null;
+  }
+
+  private limitError(action?: string): Error | null {
+    // Alert mode pauses for approval in logStep, once the limit has been met.
+    if (this.usesAlertMode()) return null;
+    const blocked = action ?? "next step";
+    const nextStep = this.stepCount + 1;
+    if (nextStep > this.maxSteps) {
+      this.markTerminated("step_limit_exceeded");
+      return new StepLimitExceeded(nextStep, this.maxSteps);
+    }
+    const elapsed = Date.now() / 1000 - this.startTime;
+    if (this.startTime > 0 && elapsed > this.maxRuntimeSec) {
+      this.markTerminated("runtime_limit_exceeded");
+      return new RunTerminatedError(
+        this.runId,
+        `Runtime exceeded: ${formatDuration(elapsed)} > ${formatDuration(this.maxRuntimeSec)}. ` +
+          `Refused '${blocked}' before it started.`
+      );
+    }
+    const total = this.costTracker.totalCost;
+    const max = this.costTracker.maxCostUsd;
+    if (total >= max) {
+      this.markTerminated("cost_limit_exceeded");
+      return new CostLimitExceeded(total, max);
+    }
+    return null;
+  }
+
+  private markTerminated(reason: string): void {
+    this.terminated = true;
+    this.terminationReason = reason;
+  }
+
+  private async checkPolicies(action: string, metadata?: Record<string, unknown>): Promise<void> {
+    const engines: Array<[string, PolicyEngine]> = [];
+    if (this.policyEngine.hasRules) engines.push(["code", this.policyEngine]);
+    engines.push(...this.serverPolicies);
+    for (const [source, engine] of engines) {
+      try {
+        await engine.check(action, metadata);
+      } catch (err) {
+        if (err instanceof PolicyViolationError) {
+          const rule = source === "code" ? err.rule : `${err.rule} (server policy '${source}')`;
+          await this.terminate(`policy:${rule}`);
+          if (source !== "code") throw new PolicyViolationError(err.action, rule, err.reason);
+        }
+        throw err;
+      }
+    }
+  }
+
   async logStep(opts: LogStepOptions): Promise<StepCost> {
     if (this.terminated) {
       throw new RunTerminatedError(
@@ -205,21 +318,7 @@ export class RunManager {
     }
 
     // 0. Policy check (before any counters are updated)
-    const engines: Array<[string, PolicyEngine]> = [];
-    if (this.policyEngine.hasRules) engines.push(["code", this.policyEngine]);
-    engines.push(...this.serverPolicies);
-    for (const [source, engine] of engines) {
-      try {
-        await engine.check(opts.action, opts.metadata);
-      } catch (err) {
-        if (err instanceof PolicyViolationError) {
-          const rule = source === "code" ? err.rule : `${err.rule} (server policy '${source}')`;
-          await this.terminate(`policy:${rule}`);
-          if (source !== "code") throw new PolicyViolationError(err.action, rule, err.reason);
-        }
-        throw err;
-      }
-    }
+    if (opts.checkPolicy !== false) await this.checkPolicies(opts.action, opts.metadata);
 
     // Check step limit
     this.stepCount++;
@@ -348,7 +447,10 @@ export class RunManager {
     }
 
     // 2. Loop detection (skipped entirely when detectLoops is false)
-    const result = this.detectLoops ? this.loopDetector.recordAction(opts.action) : null;
+    const result =
+      this.detectLoops && opts.loopCheck !== false
+        ? this.loopDetector.recordAction(opts.action)
+        : null;
     if (result && result.loopDetected) {
       await this.terminate("loop_detected");
       throw new LoopDetectedError(result.pattern, result.windowSize);

@@ -128,6 +128,7 @@ def load_config_file(force_reload: bool = False) -> dict[str, Any]:
         "enforcement": _default(defaults, raw, "enforcement"),
         "loop_window_size": _default(defaults, raw, "loop_window_size"),
         "detect_loops": _default(defaults, raw, "detect_loops"),
+        "auto_instrument": _default(defaults, raw, "auto_instrument"),
         "model": _default(defaults, raw, "model"),
         # Policy
         "denied_actions": policy.get("denied_actions"),

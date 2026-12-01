@@ -94,6 +94,7 @@ with sp.run(max_cost_usd=10.0, max_steps=50) as run:
 
 ## What's New in v1.2.0
 
+- **`@guard` now tracks model calls on its own.** `openai` and `anthropic` client calls inside it are checked against the step and cost limits before they are sent, counted with tokens and cost, and the tool calls the model asks for are checked against your policy before your code can run them. Pass `auto_instrument=False` if you log model calls yourself.
 - **Policies saved in the dashboard now apply to runs.** When a run starts, the SDK loads every active saved policy from the API (`GET /sdk/policy`) and checks each reported step against it, next to the rules in your code. A refused step names the policy. Before, saved policies were never sent to SDK runs.
 - **`rate_limits` in `.steerplane.yml` now work with `@guard`.** They were read but not applied.
 - **`approval_callback` on its own** is kept, so it can answer a saved policy's `require_approval` rule.

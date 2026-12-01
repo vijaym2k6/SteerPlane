@@ -38,8 +38,8 @@ SteerPlane checks what it can see. There are three ways to connect it:
 
 | Way | What gets checked |
 |-----|-------------------|
-| **Python `@guard`** | OpenAI and Anthropic client calls made inside it, and the tool calls the model asks for, automatically |
-| **SDK** (TypeScript, or Python steps you report yourself) | The steps your code reports to it |
+| **`@guard` / `guard()`** (Python, TypeScript) | OpenAI and Anthropic client calls made inside it, and the tool calls the model asks for, automatically |
+| **SDK steps you report** (Python, TypeScript) | The steps your code reports to it |
 | **[Framework integrations](#framework-integrations)** (Python) | Model calls and tool calls, through the framework's own callbacks |
 | **[Gateway](#gateway-proxy)** | Model calls sent through it |
 
@@ -226,19 +226,17 @@ with sp.run(max_cost_usd=10.0, max_steps=50) as run:
 
 ### TypeScript
 
+`guard()` tracks `openai` and `@anthropic-ai/sdk` calls the same way as Python `@guard` (also the `parse`, `stream` and `runTools` helpers):
+
 ```typescript
-import { SteerPlane } from 'steerplane';
+import OpenAI from 'openai';
+import { guard } from 'steerplane';
 
-const sp = new SteerPlane({ agentId: 'support_bot' });
+const client = new OpenAI();
 
-await sp.run(async (run) => {
-  async function callTool<T>(name: string, fn: () => Promise<T>) {
-    await run.logStep({ action: name });   // checks first; throws if refused
-    return fn();
-  }
-
-  await callTool('search_orders', searchOrders);
-  await callTool('delete_customer', deleteCustomer);   // refused, never runs
+const runAgent = guard(async () => {
+  // your code, unchanged
+  await client.chat.completions.create({ model: 'gpt-4o-mini', messages, tools });
 }, {
   maxCostUsd: 10,
   maxSteps: 50,
@@ -246,7 +244,7 @@ await sp.run(async (run) => {
 });
 ```
 
-To count cost, pass `tokens` or `cost` to `logStep`.
+`SteerPlane.run()` does not track calls on its own; report steps there with `logStep` (pass `tokens` or `cost` to count cost), and call `checkBeforeStep(name)` first to refuse a step before it starts.
 
 ### Exception Handling
 

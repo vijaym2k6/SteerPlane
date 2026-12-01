@@ -41,20 +41,19 @@ const stream = await client.chat.completions.create({
 
 ### Option 2: Higher-Order Function
 
-`@guard` / `guard()` starts and ends a run. It does **not** intercept your agent's calls on its own: report each step, use a framework integration, or send model calls through the gateway.
+Wrap your agent; its code stays as it is.
 
 ```typescript
-import { guard, getActiveRun } from 'steerplane';
+import OpenAI from 'openai';
+import { guard } from 'steerplane';
 
-async function callTool<T>(name: string, fn: () => Promise<T>) {
-  await getActiveRun()!.logStep({ action: name });   // checks first; throws if refused
-  return fn();
-}
+const client = new OpenAI();
 
 const runAgent = guard(
   async () => {
-    await callTool('search_orders', searchOrders);
-    await callTool('delete_customer', deleteCustomer);   // refused, never runs
+    // your code, unchanged
+    const reply = await client.chat.completions.create({ model: 'gpt-4o-mini', messages, tools });
+    // ...
   },
   {
     agentName: 'support_bot',
@@ -66,6 +65,28 @@ const runAgent = guard(
 
 await runAgent();
 ```
+
+Inside `guard()`, every `openai` or `@anthropic-ai/sdk` client call (Chat Completions, Responses, Messages, with or without `stream: true`, and the `parse`, `stream` and `runTools` helpers built on them) is:
+
+- **checked before it is sent.** Once the step or cost limit is reached, the next call throws and is never sent.
+- **counted** as a step, with tokens and cost from the provider's usage (Claude prompt-cache tokens included).
+- **checked for tool calls.** If the model asks for a tool your policy denies, the call throws before your code can run the tool. A `requireApproval` rule calls `policy.approvalCallback` with the tool's arguments.
+
+`.withResponse()` keeps working. Not covered: tools that run without a model asking for them, other HTTP clients or providers, `.tee()` / `toReadableStream()` on a stream, and the cost of OpenAI streams without `stream_options: { include_usage: true }`. Report those steps yourself:
+
+```typescript
+import { getActiveRun } from 'steerplane';
+
+async function callTool<T>(name: string, fn: () => Promise<T>) {
+  const run = getActiveRun()!;
+  await run.checkBeforeStep(name);                    // throws before the tool runs
+  const result = await fn();
+  await run.logStep({ action: name, checkPolicy: false });
+  return result;
+}
+```
+
+Set `autoInstrument: false` if you already log model calls yourself, so calls aren't counted twice. Rules match the action (tool) name, not its arguments. If the SDK can't find your `openai` package (unusual bundler or monorepo layouts), pass it in once: `instrumentModule(await import('openai'))`.
 
 ### Option 3: Class API (Full Control)
 
@@ -114,6 +135,8 @@ const runAgent = guard(async () => { await agent.run(); }, {
 
 ## What's New in v1.2.0
 
+- **`guard()` now tracks model calls on its own.** `openai` and `@anthropic-ai/sdk` calls inside it are checked against the step and cost limits before they are sent, counted with tokens and cost, and the tool calls the model asks for are checked against your policy before your code can run them. Pass `autoInstrument: false` if you log model calls yourself.
+- **`run.checkBeforeStep(action?)`** refuses a step before it starts, and `logStep` takes `checkPolicy` and `loopCheck`.
 - **Policies saved in the dashboard now apply to runs.** When a run starts, the SDK loads every active saved policy from the API (`GET /sdk/policy`) and checks each `logStep` against it, next to `policy` in your code. A refused step names the policy. For a saved `require_approval` rule, pass `policy.approvalCallback`.
 - **Claude Code through the gateway** (`/gateway/v1/messages`), Claude prompt-cache pricing, and tool calls for Claude on the OpenAI route. These are API changes; see the main README.
 

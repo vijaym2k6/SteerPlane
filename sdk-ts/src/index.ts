@@ -54,6 +54,20 @@ export type {
 
 export { SteerPlaneClient } from "./client.js";
 
+// Automatic tracking of openai / @anthropic-ai/sdk calls inside guard()
+export {
+  install as installAutoInstrument,
+  instrumentModule,
+} from "./auto-instrument.js";
+export {
+  MODEL_PRICING,
+  normalizeModelName,
+  pricePerToken,
+  anthropicTokens,
+  anthropicUsageCost,
+} from "./model-pricing.js";
+export type { AnthropicTokens } from "./model-pricing.js";
+
 // Utilities
 export { generateRunId, formatCost, formatDuration, formatLimit } from "./utils.js";
 

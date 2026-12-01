@@ -20,7 +20,16 @@
     "build": "tsc",
     "clean": "rimraf dist",
     "prepublishOnly": "npm run build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "tsc && node --test tests/auto-instrument.test.mjs"
+  },
+  "peerDependencies": {
+    "openai": ">=4.0.0",
+    "@anthropic-ai/sdk": ">=0.20.0"
+  },
+  "peerDependenciesMeta": {
+    "openai": { "optional": true },
+    "@anthropic-ai/sdk": { "optional": true }
   },
   "keywords": [
     "ai",
@@ -47,7 +56,9 @@
     "node": ">=18.0.0"
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "^1.15.0",
     "@types/node": "^25.3.5",
+    "openai": "^7.66.0",
     "rimraf": "^5.0.0",
     "typescript": "^5.4.0"
   }
