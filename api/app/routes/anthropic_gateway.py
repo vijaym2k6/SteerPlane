@@ -382,7 +382,7 @@ async def create_message(request: Request, db: Session = Depends(get_db)):
     else:
         cost, input_tokens, output_tokens = 0.0, 0, 0
 
-    step_number = svc.record_usage(api_key, session, cost)
+    step_number = svc.record_usage(api_key, session, cost, input_tokens + output_tokens)
     persist = BackgroundTask(
         _persist_after_response,
         db.get_bind(),

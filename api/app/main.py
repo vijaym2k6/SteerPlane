@@ -18,6 +18,7 @@ from .routes.policies import router as policies_router
 from .routes.gateway import build_upstream_client, router as gateway_router
 from .routes.anthropic_gateway import router as anthropic_gateway_router
 from .routes.api_keys import router as api_keys_router
+from .routes.claude_code_hooks import router as claude_code_hooks_router
 
 
 @asynccontextmanager
@@ -69,6 +70,7 @@ app.include_router(policies_router)
 app.include_router(gateway_router)
 app.include_router(anthropic_gateway_router)
 app.include_router(api_keys_router)
+app.include_router(claude_code_hooks_router)
 
 
 @app.get("/health")

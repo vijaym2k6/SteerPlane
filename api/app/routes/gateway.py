@@ -304,7 +304,7 @@ async def chat_completions(request: Request, db: Session = Depends(get_db)):
         cost = calculate_cost(normalized_model, input_tokens, output_tokens)
 
     # Limits see this request now; the database row is written after the response.
-    step_number = svc.record_usage(api_key, session, cost)
+    step_number = svc.record_usage(api_key, session, cost, input_tokens + output_tokens)
     persist = BackgroundTask(
         _persist_after_response,
         db.get_bind(),

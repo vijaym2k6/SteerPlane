@@ -12,6 +12,14 @@ from typing import Optional
 from ..models.policy import Policy
 
 
+CLAUDE_CODE_POLICY_PREFIX = "claude-code"
+
+
+def is_claude_code_policy(policy) -> bool:
+    """A policy whose name starts with "claude-code" applies to Claude Code, not SDK runs."""
+    return (policy.name or "").strip().lower().startswith(CLAUDE_CODE_POLICY_PREFIX)
+
+
 class PolicyService:
     """Service layer for policy operations."""
 

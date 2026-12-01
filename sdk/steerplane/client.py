@@ -29,7 +29,7 @@ class SteerPlaneClient:
         self.session.headers.update(
             {
                 "Content-Type": "application/json",
-                "User-Agent": "SteerPlane-SDK/1.2.0",
+                "User-Agent": "SteerPlane-SDK/1.2.1",
             }
         )
         if self.api_key:

@@ -125,12 +125,24 @@ def get_run(
     auth: RunAuthContext = Depends(resolve_run_auth),
 ):
     """Get full run details including all steps."""
+    if run_id.startswith("gw_"):
+        _close_idle_gateway_runs(db)
     service = RunService(db)
     run = service.get_run(run_id)
     if not run:
         raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
     _authorize_write(run, auth)
     return run
+
+
+def _close_idle_gateway_runs(db: Session) -> None:
+    """Gateway sessions that went quiet show as completed, not running forever."""
+    from ..services.gateway_service import close_idle_gateway_runs
+
+    try:
+        close_idle_gateway_runs(db)
+    except Exception:  # pragma: no cover - reading runs must never fail on the sweep
+        db.rollback()
 
 
 @router.get("/runs", response_model=RunListResponse)
@@ -143,6 +155,7 @@ def list_runs(
     """List all runs with pagination (scoped to the caller when auth is enforced)."""
     from ..config import settings
 
+    _close_idle_gateway_runs(db)
     service = RunService(db)
     restricted = settings.REQUIRE_RUN_AUTH and not auth.is_admin
     runs, total = service.list_runs(
@@ -172,7 +185,11 @@ def sdk_policy(
     """
     from ..services.policy_service import PolicyService
 
+    from ..services.policy_service import is_claude_code_policy
+
     policies, _total = PolicyService(db).list_policies(active_only=True, limit=500, offset=0)
+    # Policies named "claude-code..." are for the Claude Code hook only.
+    policies = [p for p in policies if not is_claude_code_policy(p)]
     return {
         "policies": [
             {

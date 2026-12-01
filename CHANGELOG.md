@@ -3,6 +3,41 @@
 All notable changes to SteerPlane are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.1]
+
+Claude Code sessions: spend and token limits, and runs that end.
+
+### Added
+- **`steerplane claude-code install`** adds SteerPlane's hooks to a Claude Code settings file
+  (`--scope local|project|user`; other hooks are kept and a `.bak` copy is written).
+  `--save-key` also stores `STEERPLANE_API_KEY` in that file's `env` (never in the shared project
+  file). `steerplane claude-code uninstall` removes them again. PreToolUse goes to the SteerPlane server as
+  an http hook, so each tool call is checked before it runs and is refused if the server can't be
+  reached.
+- **`steerplane claude-code hook`**, run by Claude Code on UserPromptSubmit, PostToolUse, Stop,
+  SubagentStop and SessionEnd. It reads the token usage of the model calls written to the session
+  transcript (and a subagent's transcript) since the last event and sends it with the event, each
+  call once. Only message ids, model names and token counts are sent, never prompts, replies, file
+  contents or tool output. If the server can't be reached the usage is kept and sent with the next
+  event; `--fail-closed` refuses new prompts until it answers. Works without the `cli` extra, and
+  `python -m steerplane.claude_code` does the same. Usage is not sent when `ANTHROPIC_BASE_URL`
+  already points at SteerPlane, because the gateway counts those calls itself.
+- **API: `POST /hooks/claude-code`.** Checks each tool call against the active policies named
+  `claude-code...` (deny, allow and approval patterns on the tool name or `Tool(argument)`; approval
+  makes Claude Code ask the user), prices the usage the hook sends, shows tokens and cost on the
+  run, refuses the next prompt and tool call once the session's cost limit, the key's monthly
+  budget or the token limit is reached (and lets the session carry on once it is raised), and
+  marks the run completed when the session ends. A missing or wrong key is refused, never let
+  through. `claude-code` policies are no longer sent to SDK runs by `GET /sdk/policy`.
+- **`STEERPLANE_MAX_TOKENS_PER_RUN`** (API setting, default 0 = off): most tokens, prompt-cache
+  tokens included, one gateway or Claude Code run may use.
+
+### Fixed
+- **Gateway runs no longer read "running" forever.** A session with its own id (Claude Code, or
+  `X-SteerPlane-Session`) never expired, so its run never ended. Runs with no activity for
+  `STEERPLANE_GATEWAY_SESSION_IDLE_SEC` (default 30 minutes) are now marked completed when runs are
+  listed or opened, and the same run opens again if the session carries on.
+
 ## [1.2.0]
 
 `@guard` / `guard()` track model calls on their own, saved policies reach SDK runs, Claude Code can
@@ -336,6 +371,7 @@ READMEs and `docs/` for the full breakdown.
 - Config file support (`.steerplane.yml`) with auto-discovery.
 - Framework integrations: LangChain, OpenAI Agents SDK, CrewAI, AutoGen.
 
+[1.2.1]: https://github.com/vijaym2k6/SteerPlane/releases/tag/v1.2.1
 [1.2.0]: https://github.com/vijaym2k6/SteerPlane/releases/tag/v1.2.0
 [1.1.5]: https://github.com/vijaym2k6/SteerPlane/releases/tag/v1.1.5
 [1.1.4]: https://github.com/vijaym2k6/SteerPlane/releases/tag/v1.1.4

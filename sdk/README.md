@@ -92,6 +92,11 @@ with sp.run(max_cost_usd=10.0, max_steps=50) as run:
     run.log_step("generate_response", tokens=1240, cost=0.008, latency_ms=320)
 ```
 
+## What's New in v1.2.1
+
+- **Claude Code hooks.** `steerplane claude-code install` adds SteerPlane's hooks to Claude Code. Tool calls are checked before they run, token usage is read from the session transcript and counted (only ids, model names and token counts are sent), prompts are refused once a spend or token limit is reached, and the run ends with the session. Works with your own SteerPlane API (set `STEERPLANE_API_URL`) or SteerPlane Cloud.
+- **Gateway runs end.** Sessions with their own id (Claude Code, `X-SteerPlane-Session`) are marked completed after 30 minutes without activity instead of reading "running" forever.
+
 ## What's New in v1.2.0
 
 - **`@guard` now tracks model calls on its own.** `openai` and `anthropic` client calls inside it are checked against the step and cost limits before they are sent, counted with tokens and cost, and the tool calls the model asks for are checked against your policy before your code can run them. Pass `auto_instrument=False` if you log model calls yourself.

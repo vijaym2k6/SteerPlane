@@ -76,6 +76,14 @@ class StateStore(ABC):
     def count_events_since(self, key: str, since: float) -> int:
         """Count events at or after ``since`` and drop the older ones."""
 
+    # ── sets (remember an id once, e.g. a model call already counted) ──
+    @abstractmethod
+    def add_to_set(self, key: str, member: str) -> bool:
+        """Add ``member`` to the set at ``key``; True when it wasn't there yet."""
+
+    @abstractmethod
+    def delete_set(self, key: str) -> None: ...
+
     # ── util ──
     @abstractmethod
     def reset(self) -> None:
@@ -91,6 +99,7 @@ class InMemoryStateStore(StateStore):
         self._histories: dict[str, list[str]] = defaultdict(list)
         self._counters: dict[str, float] = {}
         self._events: dict[str, deque[float]] = {}
+        self._sets: dict[str, set[str]] = {}
 
     def get_session(self, key_hash, session_id):
         return self._sessions.get(key_hash, {}).get(session_id)
@@ -153,7 +162,18 @@ class InMemoryStateStore(StateStore):
             events.popleft()
         return len(events)
 
+    def add_to_set(self, key, member):
+        members = self._sets.setdefault(key, set())
+        if member in members:
+            return False
+        members.add(member)
+        return True
+
+    def delete_set(self, key):
+        self._sets.pop(key, None)
+
     def reset(self):
+        self._sets.clear()
         self._sessions.clear()
         self._default_session_ids.clear()
         self._histories.clear()

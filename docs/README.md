@@ -1,6 +1,6 @@
 # SteerPlane Documentation
 
-Welcome to the SteerPlane v1.2.0 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
+Welcome to the SteerPlane v1.2.1 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
 
 ## Documentation Pages
 
@@ -28,6 +28,11 @@ Welcome to the SteerPlane v1.2.0 documentation. **The safety layer for the AGI e
                                          │   Dashboard   │
                                          └───────────────┘
 ```
+
+## What's New in v1.2.1
+
+- **Claude Code hooks.** `steerplane claude-code install` adds SteerPlane's hooks to Claude Code: tool calls are checked before they run, token usage is counted from the session transcript, prompts are refused once a spend or token limit is reached, and the run ends with the session. Works with your own API (`POST /hooks/claude-code`) or SteerPlane Cloud.
+- **Gateway runs end.** Sessions with their own id are marked completed after 30 minutes without activity instead of reading "running" forever.
 
 ## What's New in v1.2.0
 

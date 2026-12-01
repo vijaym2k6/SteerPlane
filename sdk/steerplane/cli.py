@@ -12,8 +12,12 @@ Commands:
     keys create     Generate a new API key
     keys list       List all API keys
     logs            Stream live telemetry (polling)
+    claude-code install    Add SteerPlane's hooks to Claude Code
+    claude-code uninstall  Remove them again
+    claude-code hook       Run by Claude Code itself on each event
 """
 
+import json
 import os
 import sys
 import time
@@ -22,6 +26,11 @@ from datetime import datetime, timezone
 try:
     import click
 except ImportError:
+    if sys.argv[1:2] == ["claude-code"]:
+        # Claude Code runs the hook on every event: it must work without click.
+        from .claude_code import main as _claude_code_main
+
+        sys.exit(_claude_code_main(sys.argv[2:]))
     print("SteerPlane CLI requires 'click'. Install with:\n  pip install steerplane[cli]")
     sys.exit(1)
 
@@ -323,6 +332,83 @@ def logs(tail, interval):
                 fetch_and_display()
     except KeyboardInterrupt:
         click.echo("\nStopped.")
+
+
+# ─── claude-code ─────────────────────────────────────────────────────────
+
+
+@cli.group("claude-code")
+def claude_code_group():
+    """Check Claude Code sessions with SteerPlane: rules, spend and token limits."""
+
+
+@claude_code_group.command("install")
+@click.option(
+    "--scope",
+    type=click.Choice(["local", "project", "user"]),
+    default="local",
+    show_default=True,
+    help="local = .claude/settings.local.json (just you, this project); "
+    "project = .claude/settings.json (shared); user = ~/.claude/settings.json (every project).",
+)
+@click.option("--url", default=None, help="Hook URL, if you run your own SteerPlane server.")
+@click.option(
+    "--save-key",
+    is_flag=True,
+    help="Also store STEERPLANE_API_KEY (from this shell) in the settings file's env, "
+    "so Claude Code has it however it starts. Not allowed with --scope project.",
+)
+def claude_code_install(scope, url, save_key):
+    """Add SteerPlane's hooks to a Claude Code settings file (a .bak copy is kept)."""
+    from . import claude_code
+
+    shell_key = os.getenv("STEERPLANE_API_KEY", "").strip()
+    if save_key and not shell_key:
+        click.echo(
+            click.style("[X] --save-key needs STEERPLANE_API_KEY set in this shell.", fg="red")
+        )
+        sys.exit(1)
+    try:
+        path = claude_code.install(scope, url=url, key=shell_key if save_key else None)
+    except (ValueError, OSError) as exc:
+        click.echo(click.style(f"[X] {exc}", fg="red"))
+        sys.exit(1)
+    click.echo(click.style(f"[OK] SteerPlane hooks written to {path}", fg="green"))
+    click.echo(f"     Server: {url or claude_code.hook_url()}")
+    if save_key:
+        click.echo("     Your key is stored in that file's env. Keep the file out of git.")
+    elif not shell_key.startswith("sk_sp_"):
+        click.echo(
+            "Next: set STEERPLANE_API_KEY to your SteerPlane key (it starts with sk_sp_) "
+            "where Claude Code starts, or run this again with --save-key."
+        )
+    click.echo("Then restart Claude Code. Tool calls, prompts and token use are now checked.")
+
+
+@claude_code_group.command("uninstall")
+@click.option("--scope", type=click.Choice(["local", "project", "user"]), default="local")
+def claude_code_uninstall(scope):
+    """Remove SteerPlane's hooks from a Claude Code settings file."""
+    from . import claude_code
+
+    path = claude_code.uninstall(scope)
+    click.echo(f"SteerPlane hooks removed from {path}" if path else "No settings file found.")
+
+
+@claude_code_group.command("hook")
+@click.option(
+    "--fail-closed",
+    is_flag=True,
+    help="Refuse new prompts while the SteerPlane server can't be reached.",
+)
+@click.option("--url", default=None, help="Hook URL (written by install).")
+def claude_code_hook(fail_closed, url):
+    """Run by Claude Code on each hook event (reads the event from stdin)."""
+    from . import claude_code
+
+    out = claude_code.safe_run_hook(sys.stdin.read(), fail_closed=fail_closed, url=url)
+    if out:
+        click.echo(json.dumps(out))
 
 
 # ─── Entry point ─────────────────────────────────────────────────────────

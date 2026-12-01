@@ -133,6 +133,10 @@ const runAgent = guard(async () => { await agent.run(); }, {
 `detectLoops` is accepted by `guard()`, `SteerPlane.run()`, `createRun()` and
 `new RunManager()`.
 
+## What's New in v1.2.1
+
+- Version kept in step with the Python SDK, whose 1.2.1 adds Claude Code hooks (`steerplane claude-code install`). No change to the TypeScript API.
+
 ## What's New in v1.2.0
 
 - **`guard()` now tracks model calls on its own.** `openai` and `@anthropic-ai/sdk` calls inside it are checked against the step and cost limits before they are sent, counted with tokens and cost, and the tool calls the model asks for are checked against your policy before your code can run them. Pass `autoInstrument: false` if you log model calls yourself.

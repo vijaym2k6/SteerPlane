@@ -447,6 +447,29 @@ claude
 
 The request body and `anthropic-*` headers go to Anthropic unchanged, and streams are relayed event by event. The key's model rules, session cost limit, monthly budget and requests per minute are checked before each call, and a stream is stopped with an Anthropic error event when the session cost reaches the limit. The repeated-prompt check does not run on this route, because Claude Code resends the same body when it retries. Tool calls are not checked here either.
 
+### Claude Code hooks
+
+To check Claude Code's tool calls and keep its sessions inside spend and token limits without changing where its model calls go, add SteerPlane's hooks. With your own server (this repository):
+
+```bash
+pip install "steerplane[cli]"
+export STEERPLANE_API_URL=http://localhost:8000      # your SteerPlane API
+export STEERPLANE_API_KEY=sk_sp_your_steerplane_key  # a key from `steerplane keys create`
+steerplane claude-code install                       # this project, just you (.claude/settings.local.json)
+# --scope project  -> .claude/settings.json (shared with the repo)
+# --scope user     -> ~/.claude/settings.json (every project)
+```
+
+Leave out `STEERPLANE_API_URL` to use SteerPlane Cloud. `install` writes the server's address into the hooks, so they keep using it whatever environment Claude Code starts in. `STEERPLANE_API_KEY` must be set wherever Claude Code runs; add `--save-key` to store it in the settings file instead (refused for `--scope project`, which goes into git). Restart Claude Code afterwards.
+
+What happens then:
+- **Each tool call is checked before it runs**, and refused if SteerPlane can't be reached. Active policies whose name starts with `claude-code` apply: deny, allow and approval patterns match the tool name or `Tool(argument)`, for example `Bash(*rm -rf*)`, `Write(*.env)` or `Bash(git push*)`. An approval pattern makes Claude Code ask you. Other policies don't apply to Claude Code, and `claude-code` policies aren't sent to SDK runs.
+- **Tokens and cost are counted.** After each step the hook reads the new token usage from the session transcript and sends it once per model call. Only message ids, model names and token counts leave your machine, never prompts, replies, file contents or tool output. The server prices it.
+- **Limits hold.** Once the session passes the key's cost limit, the key passes its monthly budget, or the run passes `STEERPLANE_MAX_TOKENS_PER_RUN` (server setting, 0 = no token limit), the next prompt and tool call are refused. Raise the limit and the same session carries on.
+- **The run ends with the session.** It shows as completed when Claude Code exits, or after 30 minutes without activity, and opens again if the session is resumed.
+
+If the server can't be reached, usage is kept and sent with the next event; `steerplane claude-code hook --fail-closed` refuses new prompts until it answers. `steerplane claude-code uninstall` removes the hooks and keeps your other hooks. If Claude Code's model calls also go through the gateway (`ANTHROPIC_BASE_URL`), the hook doesn't send usage, so nothing is counted twice. SteerPlane Cloud adds more checks for Claude Code on top of these.
+
 ---
 
 ## CLI Tool
@@ -467,6 +490,8 @@ export STEERPLANE_ADMIN_TOKEN=your-admin-token
 | `steerplane keys create --name prod` | Generate a new API key |
 | `steerplane keys revoke <id>` | Revoke a key |
 | `steerplane logs --tail` | Live polling of running agents |
+| `steerplane claude-code install` | Add SteerPlane's hooks to Claude Code (`--scope local\|project\|user`) |
+| `steerplane claude-code uninstall` | Remove them |
 
 ---
 
@@ -636,7 +661,7 @@ MIT — see [LICENSE](LICENSE) for details.
 
 <p align="center">
   <img src="assets/logo.jpg" alt="SteerPlane" width="48" /><br>
-  <b>SteerPlane v1.2.0</b><br>
+  <b>SteerPlane v1.2.1</b><br>
   <a href="https://www.steerplane.com">steerplane.com</a> · <a href="PATENTS.md">Patent Published, pending</a><br>
   <em>"Ship agents. Not incidents."</em>
 </p>

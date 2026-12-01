@@ -273,6 +273,7 @@ _session_tracker = SessionTracker(_state_store, settings.GATEWAY_SESSION_IDLE_SE
 def reset_gateway_state() -> None:
     """Clear all gateway session + loop state (used by tests)."""
     _state_store.reset()
+    _last_idle_sweep[0] = 0.0
 
 
 # ─── Hot-path usage counters ────────────────────────────────
@@ -294,6 +295,10 @@ def _month_cost_key(key_hash: str, now: datetime | None = None) -> str:
 
 def _rate_key(key_hash: str) -> str:
     return f"rate:{key_hash}"
+
+
+def _run_tokens_key(run_id: str) -> str:
+    return f"tokens:run:{run_id}"
 
 
 def _steps_key(run_id: str) -> str:
@@ -342,6 +347,8 @@ def persist_gateway_request(
             max_steps_limit=9999,
         )
         db.add(run)
+    else:
+        reopen_run(run)
 
     db.add(
         Step(
@@ -377,6 +384,62 @@ def persist_gateway_request(
         api_key.last_used_at = datetime.now(timezone.utc)
 
     db.commit()
+
+
+_IDLE_SWEEP_EVERY_SEC = 60
+_last_idle_sweep = [0.0]
+
+
+def close_idle_gateway_runs(db: Session, idle_sec: int | None = None, force: bool = False) -> int:
+    """Mark gateway runs with no activity for ``idle_sec`` as completed.
+
+    A session with its own id (Claude Code, or an agent that sends
+    ``X-SteerPlane-Session``) has no end of its own, so without this its run
+    reads "running" forever. New activity on the same session opens the run
+    again. Runs once a minute at most. Returns how many runs it closed.
+    """
+    idle_sec = int(idle_sec or settings.GATEWAY_SESSION_IDLE_SEC)
+    now_ts = time.time()
+    if not force and now_ts - _last_idle_sweep[0] < _IDLE_SWEEP_EVERY_SEC:
+        return 0
+    _last_idle_sweep[0] = now_ts
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=idle_sec)
+    gateway_runs = (Run.status == "running", Run.id.like(r"gw\_%", escape="\\"))
+    last_step = (
+        db.query(Step.run_id.label("run_id"), func.max(Step.timestamp).label("last_at"))
+        .join(Run, Run.id == Step.run_id)
+        .filter(*gateway_runs)
+        .group_by(Step.run_id)
+        .subquery()
+    )
+    rows = (
+        db.query(Run, last_step.c.last_at)
+        .outerjoin(last_step, last_step.c.run_id == Run.id)
+        .filter(*gateway_runs)
+        .all()
+    )
+    closed = 0
+    for run, last_at in rows:
+        seen = last_at or run.start_time
+        if seen is not None and seen.tzinfo is None:
+            seen = seen.replace(tzinfo=timezone.utc)
+        if seen is None or seen >= cutoff:
+            continue
+        run.status = "completed"
+        run.end_time = seen
+        closed += 1
+    if closed:
+        db.commit()
+    return closed
+
+
+def reopen_run(run: Run) -> bool:
+    """A completed gateway run that sees new activity is running again."""
+    if run.status != "completed":
+        return False
+    run.status = "running"
+    run.end_time = None
+    return True
 
 
 class GatewayService:
@@ -416,6 +479,7 @@ class GatewayService:
             _loop_detector.clear(loop_storage_key(session.key_hash, session.session_id))
             _state_store.delete_counter(_run_cost_key(session.run_id))
             _state_store.delete_counter(_steps_key(session.run_id))
+            _state_store.delete_counter(_run_tokens_key(session.run_id))
 
         if updated:
             self.db.commit()
@@ -439,6 +503,21 @@ class GatewayService:
             value = self._db_session_cost(session.run_id)
             _state_store.set_counter(key, value)
         return float(value)
+
+    def get_session_tokens(self, session: GatewaySession) -> int:
+        """Tokens this session's run has used: the counter or the run row, whichever is ahead."""
+        key = _run_tokens_key(session.run_id)
+        value = _state_store.get_counter(key)
+        if value is None:
+            value = float(
+                self.db.query(func.coalesce(func.sum(Step.tokens), 0))
+                .filter(Step.run_id == session.run_id)
+                .scalar()
+                or 0
+            )
+            _state_store.set_counter(key, value)
+        run = self.get_run(session.run_id)
+        return int(max(float(value), float(run.total_tokens or 0) if run else 0.0))
 
     def get_monthly_cost(self, api_key: APIKey) -> float:
         key = _month_cost_key(api_key.key_hash)
@@ -513,6 +592,17 @@ class GatewayService:
                 f"Session cost limit exceeded: ${session_cost:.4f} >= {format_usd_limit(session_limit)}",
                 session_limit,
             )
+
+        token_cap = settings.MAX_TOKENS_PER_RUN
+        if token_cap:
+            used = self.get_session_tokens(session)
+            if used >= token_cap:
+                return (
+                    False,
+                    f"Token limit reached: this run has used {used:,} tokens of a "
+                    f"{token_cap:,} limit",
+                    session_limit,
+                )
 
         monthly_cost = self.get_monthly_cost(api_key)
         if monthly_cost >= api_key.max_cost_monthly:
@@ -643,7 +733,9 @@ class GatewayService:
             _state_store.set_counter(key, float(current_max))
         return int(_state_store.add_counter(key, 1))
 
-    def record_usage(self, api_key: APIKey, session: GatewaySession, cost: float) -> int:
+    def record_usage(
+        self, api_key: APIKey, session: GatewaySession, cost: float, tokens: int = 0
+    ) -> int:
         """Update the in-memory enforcement counters for one proxied request.
 
         Runs synchronously before the response so limits see this request at
@@ -656,6 +748,9 @@ class GatewayService:
         rate_key = self._ensure_rate_window(api_key)
 
         _state_store.add_counter(_run_cost_key(session.run_id), cost)
+        if tokens:
+            self.get_session_tokens(session)
+            _state_store.add_counter(_run_tokens_key(session.run_id), tokens)
         _state_store.add_counter(_month_cost_key(api_key.key_hash), cost)
         _state_store.add_event(rate_key, time.time())
         return self.next_step_number(session.run_id)
@@ -673,7 +768,7 @@ class GatewayService:
         error: str | None = None,
         extra_metadata: dict | None = None,
     ):
-        step_number = self.record_usage(api_key, session, cost)
+        step_number = self.record_usage(api_key, session, cost, input_tokens + output_tokens)
         persist_gateway_request(
             self.db,
             api_key.id,
