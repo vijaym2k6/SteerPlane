@@ -7,7 +7,6 @@ count the requests that reach it, so "refused" means the call never went out.
 import asyncio
 import json
 
-import httpx
 import pytest
 
 from steerplane import guard
@@ -18,6 +17,7 @@ from steerplane.exceptions import (
 )
 from steerplane.runtime_context import get_active_run
 
+httpx = pytest.importorskip("httpx")
 openai = pytest.importorskip("openai")
 anthropic = pytest.importorskip("anthropic")
 

@@ -61,6 +61,8 @@ jobs:
         working-directory: sdk
         run: |
           pip install -e ".[dev]"
+          # Real clients for the @guard auto-tracking tests (test_auto_instrument.py).
+          pip install openai anthropic httpx
 
       - name: Run SDK tests
         working-directory: sdk
