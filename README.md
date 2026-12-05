@@ -470,6 +470,46 @@ What happens then:
 
 If the server can't be reached, usage is kept and sent with the next event; `steerplane claude-code hook --fail-closed` refuses new prompts until it answers. `steerplane claude-code uninstall` removes the hooks and keeps your other hooks. If Claude Code's model calls also go through the gateway (`ANTHROPIC_BASE_URL`), the hook doesn't send usage, so nothing is counted twice. SteerPlane Cloud adds more checks for Claude Code on top of these.
 
+### Other coding agents: Codex, Antigravity, OpenCode, OpenClaw, Gemini CLI, Copilot CLI
+
+The same checks work for six more coding agents, through each agent's own hook or plugin system:
+
+```bash
+pip install "steerplane[cli]"
+export STEERPLANE_API_URL=http://localhost:8000      # your SteerPlane API
+export STEERPLANE_API_KEY=sk_sp_your_steerplane_key
+steerplane codex install          # ~/.codex/hooks.json        (--scope project: .codex/hooks.json)
+steerplane antigravity install    # ~/.gemini/config/hooks.json (--scope project: .agents/hooks.json)
+steerplane opencode install       # ~/.config/opencode/plugin/steerplane.js (--scope project: .opencode/plugin/)
+steerplane openclaw install       # writes a plugin to ~/.steerplane/openclaw-plugin and registers it
+steerplane gemini-cli install     # ~/.gemini/settings.json    (--scope project: .gemini/settings.json)
+steerplane copilot install        # ~/.copilot/hooks/steerplane.json (--scope project: .github/hooks/)
+```
+
+Each `install` keeps your other hooks, writes a `.bak` copy, and has a matching `uninstall`. `--save-key` stores the key in `~/.steerplane/credentials.json` (readable only by you) instead of needing `STEERPLANE_API_KEY` wherever the agent starts (OpenClaw always needs it, see below). Restart the agent afterwards. Codex asks you to trust new hooks once (`/hooks`). Gemini CLI shows a notice for project hooks.
+
+Policies whose name starts with the agent's name (`codex`, `antigravity`, `opencode`, `openclaw`, `gemini-cli`, `copilot`) apply to that agent. Policies whose name starts with `coding-agents` apply to all of them, Claude Code included. Patterns use Claude Code's tool names, so one rule covers every agent: `Bash(*rm -rf*)` also matches Codex's shell, Antigravity's `run_command`, OpenCode's `bash`, OpenClaw's `exec` and Gemini's `run_shell_command`; `Write(*.env)` and `Edit(*.env)` match their file tools, including Codex patches. The agent's own tool name works too.
+
+What each agent supports (each cell tested by running the agent itself, December 2026; Gemini CLI was run against a local stand-in for the Gemini API, because it needs a Gemini API key):
+
+| | Codex 0.174 | Antigravity 1.0.14 | OpenCode 1.19 | OpenClaw 2026.12 | Gemini CLI 0.72 | Copilot CLI 1.0.67 |
+|---|---|---|---|---|---|---|
+| Tool call checked before it runs | yes | yes | yes | yes | yes | yes |
+| Approval pattern | refused, with the reason | asks you | refused, with the reason | asks you (needs an approval channel) | refused, with the reason | asks you |
+| Server unreachable | call refused | call refused | call refused | call refused | call refused | call refused |
+| Tokens and cost counted | per model call | per model call | per model call | per model call | per model call | per model call |
+| Over the spend limit: next tool call refused | yes | yes | yes | yes | yes | yes |
+| Over the limit: also refused | next prompt | next model call | next model call | next turn | next prompt | (tool calls only) |
+| Run completed | at session end | after 30 min idle | after 30 min idle | after 30 min idle | at session end | at session end |
+
+Notes, all measured (the token limit, `STEERPLANE_MAX_TOKENS_PER_RUN`, goes through the same check as the spend limit):
+- Codex runs hooks with PowerShell on Windows; the installer writes the right command for each system. If the hook itself crashes, Codex is told to block the call (`onFailure: block`).
+- Antigravity runs hooks with `cmd.exe` on Windows. If the hook program can't start at all, Antigravity lets the call run, so keep Python on the path. `--dangerously-skip-permissions` also skips SteerPlane's approval prompts (denies still hold).
+- OpenCode: subagents count toward the session that started them. A short title-generation call OpenCode makes is not reported to plugins, so it isn't counted.
+- OpenClaw: run `steerplane openclaw install --save-key` (or set `plugins.entries.steerplane.config.apiKey`): its plugin reads the key from there, never from environment variables, because OpenClaw's plugin scanner blocks plugins that do. Tested on OpenClaw 2026.12.3; the installer also handles 2026.4's install options. Tokens are counted as each reply is saved, so a limit crossed mid-turn refuses the next tool call. Approval prompts need a surface that can ask (a chat channel or the app); a plain `openclaw agent --local` run refuses instead.
+- Copilot bills in AI credits; SteerPlane counts the tokens and prices the model from its own table.
+- Replit Agent has no hook or plugin API, so it can't be supported this way. Cursor, Windsurf and Kiro are not covered yet.
+
 ---
 
 ## CLI Tool
@@ -492,6 +532,8 @@ export STEERPLANE_ADMIN_TOKEN=your-admin-token
 | `steerplane logs --tail` | Live polling of running agents |
 | `steerplane claude-code install` | Add SteerPlane's hooks to Claude Code (`--scope local\|project\|user`) |
 | `steerplane claude-code uninstall` | Remove them |
+| `steerplane <agent> install` | Add SteerPlane to `codex`, `antigravity`, `opencode`, `openclaw`, `gemini-cli` or `copilot` (`--scope user\|project`) |
+| `steerplane <agent> uninstall` | Remove it |
 
 ---
 

@@ -185,11 +185,12 @@ def sdk_policy(
     """
     from ..services.policy_service import PolicyService
 
-    from ..services.policy_service import is_claude_code_policy
+    from ..services.policy_service import is_hook_policy
 
     policies, _total = PolicyService(db).list_policies(active_only=True, limit=500, offset=0)
-    # Policies named "claude-code..." are for the Claude Code hook only.
-    policies = [p for p in policies if not is_claude_code_policy(p)]
+    # Policies named after a coding agent ("claude-code...", "codex...", "coding-agents...")
+    # are for that agent's hooks only.
+    policies = [p for p in policies if not is_hook_policy(p)]
     return {
         "policies": [
             {

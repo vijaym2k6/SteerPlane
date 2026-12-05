@@ -1,5 +1,12 @@
 """
-Claude Code hooks: ``POST /hooks/claude-code``.
+Coding-agent hooks: ``POST /hooks/claude-code`` and ``POST /hooks/{agent}``.
+
+``/hooks/{agent}`` serves Codex, Antigravity, OpenCode, OpenClaw, Gemini CLI and
+GitHub Copilot CLI (``steerplane <agent> install``). Their hook commands and
+plugins translate each agent's events into one shape, described on
+``coding_agent_hook`` below, and get the same checks as Claude Code. Policies
+named after the agent apply to it; policies named ``coding-agents...`` apply to
+every agent, Claude Code included.
 
 Set up with ``steerplane claude-code install`` (Python SDK 1.2.1+), pointing
 ``STEERPLANE_API_URL`` (or ``STEERPLANE_HOOK_URL``) at this server and
@@ -46,7 +53,11 @@ from ..services.gateway_service import (
     normalize_model_name,
     reopen_run,
 )
-from ..services.policy_service import PolicyService, is_claude_code_policy
+from ..services.policy_service import (
+    CODING_AGENTS,
+    PolicyService,
+    hook_policy_prefixes,
+)
 from ..services.usage_cost import TokenUsage, _count
 
 router = APIRouter(prefix="/hooks", tags=["Claude Code hooks"])
@@ -112,38 +123,66 @@ def tool_argument(tool_input: Any) -> str:
     return ""
 
 
-def _matches(tool: str, argument: str, patterns: list) -> str | None:
+def _forms(tool: str, arguments: list[str], alias: str = "") -> list[str]:
+    """The names a pattern is matched against: ``Tool`` and ``Tool(argument)``.
+
+    ``alias`` is the Claude Code name of another agent's tool (``Bash`` for
+    Codex's ``Bash``, OpenCode's ``bash`` or Antigravity's ``run_command``), so a
+    "coding-agents" policy written once applies to every agent.
+    """
+    names = [tool] + ([alias] if alias and alias != tool else [])
+    forms: list[str] = []
+    for name in names:
+        forms.append(name)
+        for argument in arguments or [""]:
+            forms.append(f"{name}({argument})")
+    return forms
+
+
+def _matches(tool: str, argument: str, patterns: list, *, arguments=None, alias="") -> str | None:
     """The first pattern that matches ``tool`` or ``tool(argument)``.
 
     ``Bash`` matches every Bash call; ``Bash(git push*)`` matches the command.
     Patterns are glob patterns and are case-sensitive, like the SDK's.
     """
-    forms = [tool, f"{tool}({argument})"]
+    forms = _forms(tool, list(arguments) if arguments is not None else [argument], alias)
     for pattern in patterns or []:
         if isinstance(pattern, str) and any(fnmatch.fnmatchcase(f, pattern) for f in forms):
             return pattern
     return None
 
 
-def policy_decision(db: Session, tool: str, argument: str) -> Decision:
-    """Check one tool call against the active "claude-code..." policies.
+def policy_decision(
+    db: Session,
+    tool: str,
+    argument: str,
+    *,
+    agent: str = "claude-code",
+    arguments: list[str] | None = None,
+    alias: str = "",
+) -> Decision:
+    """Check one tool call against the active policies for this agent.
 
-    Deny wins over everything; a policy with an allow list refuses what it
-    doesn't list; a "needs approval" pattern asks the user.
+    Policies apply when their name starts with the agent's name (``claude-code``,
+    ``codex``...) or with ``coding-agents`` (every agent). Deny wins over
+    everything; a policy with an allow list refuses what it doesn't list; a
+    "needs approval" pattern asks the user.
     """
+    prefixes = hook_policy_prefixes(agent)
     policies, _ = PolicyService(db).list_policies(active_only=True, limit=500, offset=0)
-    policies = [p for p in policies if is_claude_code_policy(p)]
+    policies = [p for p in policies if (p.name or "").strip().lower().startswith(prefixes)]
+    kw = {"arguments": arguments, "alias": alias}
     for policy in policies:
-        hit = _matches(tool, argument, policy.denied_actions)
+        hit = _matches(tool, argument, policy.denied_actions, **kw)
         if hit:
             return Decision("deny", f"policy '{policy.name}' denies {hit}.", policy.name)
     for policy in policies:
-        if policy.allowed_actions and not _matches(tool, argument, policy.allowed_actions):
+        if policy.allowed_actions and not _matches(tool, argument, policy.allowed_actions, **kw):
             return Decision(
                 "deny", f"policy '{policy.name}' doesn't allow this {tool} call.", policy.name
             )
     for policy in policies:
-        hit = _matches(tool, argument, policy.require_approval)
+        hit = _matches(tool, argument, policy.require_approval, **kw)
         if hit:
             return Decision(
                 "ask", f"policy '{policy.name}' asks a person to approve {hit}.", policy.name
@@ -188,7 +227,9 @@ def _seen_key(run_id: str) -> str:
     return f"cc_seen:{run_id}"
 
 
-def record_usage(svc: GatewayService, api_key, session, items) -> int:
+def record_usage(
+    svc: GatewayService, api_key, session, items, source: str = "claude_code_usage"
+) -> int:
     """Add model calls to the session's run, each once. Returns how many were new.
 
     One step per model per event, so a long session doesn't become thousands of
@@ -235,7 +276,7 @@ def record_usage(svc: GatewayService, api_key, session, items) -> int:
                     latency_ms=0.0,
                     status="completed",
                     metadata_json={
-                        "source": "claude_code_usage",
+                        "source": source,
                         "model": model,
                         "messages": agg["messages"],
                         "input_tokens": agg["input"],
@@ -257,7 +298,7 @@ def record_usage(svc: GatewayService, api_key, session, items) -> int:
         svc.db.commit()
     except Exception:  # pragma: no cover - usage must never break the hook
         svc.db.rollback()
-        logger.exception("hooks: failed to record Claude Code usage")
+        logger.exception("hooks: failed to record usage")
         return 0
     return sum(agg["messages"] for agg in totals.values())
 
@@ -318,6 +359,7 @@ def _record_step(
     action: str,
     decision: Decision,
     meta: dict[str, Any],
+    source: str = "claude_code_hook",
 ) -> None:
     status = {"deny": "blocked", "ask": "ask"}.get(decision.verdict or "", "completed")
     try:
@@ -336,7 +378,7 @@ def _record_step(
                 status=status,
                 error=decision.reason or None,
                 metadata_json={
-                    "source": "claude_code_hook",
+                    "source": source,
                     "decision": decision.verdict or "no_objection",
                     "rule": decision.rule,
                     "session_id": session.session_id,
@@ -352,46 +394,64 @@ def _record_step(
         logger.exception("hooks: failed to record a step")
 
 
-# ─── the endpoint ────────────────────────────────────────────────────────
+# ─── the endpoints ───────────────────────────────────────────────────────
+
+_MAX_ARGUMENTS = 8
 
 
-@router.post("/claude-code")
-async def claude_code_hook(request: Request, db: Session = Depends(get_db)):
-    """Answer one Claude Code hook event."""
+def _arguments(payload: dict) -> list[str]:
+    """What another agent's tool acts on, as its hook command extracted it."""
+    raw = payload.get("steerplane_arguments")
+    if not isinstance(raw, list):
+        return []
+    return [a[:_ARG_CAP] for a in raw[:_MAX_ARGUMENTS] if isinstance(a, str) and a]
+
+
+def _label_run(svc: GatewayService, api_key, session, agent: str) -> None:
+    """A new run made by another agent's hook is named after that agent."""
+    if agent == "claude-code" or svc.get_run(session.run_id) is not None:
+        return
     try:
-        payload = json.loads(await request.body())
-    except ValueError:
-        payload = None
+        run = svc.ensure_run(api_key, session)
+        run.agent_name = f"{agent}:{api_key.name}"[:200]
+        svc.db.commit()
+    except Exception:  # pragma: no cover - a label must never break the hook
+        svc.db.rollback()
+
+
+def handle_event(request: Request, db: Session, payload: Any, agent: str) -> tuple[str, Decision]:
+    """Check one hook event from a coding agent. Returns the event name and decision.
+
+    A missing, wrong or revoked key is answered with a refusal, never with "no
+    objection", so a tool call can't run unchecked by mistake.
+    """
     if not isinstance(payload, dict):
-        return JSONResponse(
-            _reply("PreToolUse", Decision("deny", "the hook sent a body that isn't a JSON object."))
-        )
+        return "PreToolUse", Decision("deny", "the hook sent a body that isn't a JSON object.")
     event = payload.get("hook_event_name")
     event = event if isinstance(event, str) and event else "PreToolUse"
 
     svc = GatewayService(db)
     sp_key = _steerplane_key(request)
     if not sp_key:
-        return JSONResponse(
-            _reply(
-                event,
-                Decision(
-                    "deny",
-                    "no SteerPlane key reached the hook. Set STEERPLANE_API_KEY to your "
-                    "SteerPlane key (it starts with sk_sp_) and list it in the hook's "
-                    "allowedEnvVars.",
-                ),
-            )
+        where = (
+            " and list it in the hook's allowedEnvVars."
+            if agent == "claude-code"
+            else ", or run the install command again with --save-key."
+        )
+        return event, Decision(
+            "deny",
+            "no SteerPlane key reached the hook. Set STEERPLANE_API_KEY to your "
+            "SteerPlane key (it starts with sk_sp_)" + where,
         )
     api_key = svc.validate_api_key(sp_key)
     if not api_key:
-        return JSONResponse(
-            _reply(event, Decision("deny", "this SteerPlane key is invalid or was revoked."))
-        )
+        return event, Decision("deny", "this SteerPlane key is invalid or was revoked.")
 
+    source = agent.replace("-", "_")
     raw_session = payload.get("session_id")
     session = svc.resolve_session(api_key, raw_session if isinstance(raw_session, str) else "")
-    record_usage(svc, api_key, session, usage_items(payload))
+    _label_run(svc, api_key, session, agent)
+    record_usage(svc, api_key, session, usage_items(payload), source=f"{source}_usage")
 
     if event == "UserPromptSubmit":
         decision = session_gate(svc, api_key, session)
@@ -402,9 +462,15 @@ async def claude_code_hook(request: Request, db: Session = Depends(get_db)):
         if decision.verdict:
             # The prompt text is never stored.
             _record_step(
-                svc, api_key, session, "prompt", decision, {"tool": "prompt", "argument": ""}
+                svc,
+                api_key,
+                session,
+                "prompt",
+                decision,
+                {"tool": "prompt", "argument": ""},
+                source=f"{source}_hook",
             )
-        return JSONResponse(_reply(event, decision))
+        return event, decision
 
     if event != "PreToolUse":
         run = svc.get_run(session.run_id)
@@ -419,26 +485,85 @@ async def claude_code_hook(request: Request, db: Session = Depends(get_db)):
                 run.end_time = datetime.now(timezone.utc)
                 svc.db.commit()
             _state_store.delete_set(_seen_key(session.run_id))
-        return JSONResponse({})
+        return event, NO_OBJECTION
 
     tool = payload.get("tool_name")
     if not isinstance(tool, str) or not tool:
-        return JSONResponse(_reply(event, Decision("deny", "the hook event has no tool name.")))
-    argument = tool_argument(payload.get("tool_input"))
+        return event, Decision("deny", "the hook event has no tool name.")
+    tool = tool[:_FIELD_CAP]
+    if agent == "claude-code":
+        argument = tool_argument(payload.get("tool_input"))
+        arguments = [argument]
+        alias = ""
+    else:
+        arguments = _arguments(payload)
+        argument = arguments[0] if arguments else ""
+        raw_alias = payload.get("steerplane_tool_alias")
+        alias = raw_alias[:_FIELD_CAP] if isinstance(raw_alias, str) else ""
 
     decision = session_gate(svc, api_key, session)
     if decision.verdict is None:
-        decision = policy_decision(db, tool, argument)
+        decision = policy_decision(
+            db, tool, argument, agent=agent, arguments=arguments, alias=alias
+        )
     if decision.verdict != "deny":
         limit = over_limit(svc, api_key, session)
         if limit.verdict:
             decision = limit
             stop_for_limit(svc, api_key, session, limit)
 
-    meta: dict[str, Any] = {"tool": tool[:_FIELD_CAP], "argument": argument}
+    meta: dict[str, Any] = {"tool": tool, "argument": argument}
+    if alias:
+        meta["alias"] = alias
+    if len(arguments) > 1:
+        meta["arguments"] = arguments
     for field in ("tool_use_id", "agent_id", "agent_type", "permission_mode"):
         value = payload.get(field)
         if isinstance(value, str) and value:
             meta[field] = value[:_FIELD_CAP]
-    _record_step(svc, api_key, session, f"tool:{tool}", decision, meta)
+    _record_step(svc, api_key, session, f"tool:{tool}", decision, meta, source=f"{source}_hook")
+    return event, decision
+
+
+async def _json_body(request: Request) -> Any:
+    try:
+        return json.loads(await request.body())
+    except ValueError:
+        return None
+
+
+@router.post("/claude-code")
+async def claude_code_hook(request: Request, db: Session = Depends(get_db)):
+    """Answer one Claude Code hook event, in Claude Code's own reply format."""
+    event, decision = handle_event(request, db, await _json_body(request), "claude-code")
     return JSONResponse(_reply(event, decision))
+
+
+@router.post("/{agent}")
+async def coding_agent_hook(agent: str, request: Request, db: Session = Depends(get_db)):
+    """Answer one hook event from another coding agent.
+
+    The agent's own hook command or plugin (``steerplane <agent> install``)
+    translates the agent's event into this shape and the answer back:
+
+    * ``hook_event_name``: ``PreToolUse``, ``UserPromptSubmit``, ``PostToolUse``,
+      ``Stop`` or ``SessionEnd``.
+    * ``session_id``; for ``PreToolUse`` also ``tool_name``, the Claude Code name
+      of the tool in ``steerplane_tool_alias`` and what it acts on in
+      ``steerplane_arguments`` (commands, paths, URLs; never file contents).
+    * ``steerplane_usage``: token counts of model calls, as for Claude Code.
+
+    The answer is ``{"decision": "deny" | "ask" | null, "reason": "..."}``.
+    """
+    agent = agent.strip().lower()
+    if agent not in CODING_AGENTS or agent == "claude-code":
+        return JSONResponse(
+            {
+                "decision": "deny",
+                "reason": f"SteerPlane: this server has no hook for '{agent[:40]}'.",
+            },
+            status_code=404,
+        )
+    _event, decision = handle_event(request, db, await _json_body(request), agent)
+    reason = f"SteerPlane: {decision.reason}" if decision.verdict else ""
+    return JSONResponse({"decision": decision.verdict, "reason": reason})
