@@ -133,6 +133,10 @@ const runAgent = guard(async () => { await agent.run(); }, {
 `detectLoops` is accepted by `guard()`, `SteerPlane.run()`, `createRun()` and
 `new RunManager()`.
 
+## What's New in v1.2.2
+
+- Version kept in step with the Python SDK, whose 1.2.2 adds hooks for Codex, Antigravity, OpenCode, OpenClaw, Gemini CLI and Copilot CLI (`steerplane <agent> install`). No change to the TypeScript API.
+
 ## What's New in v1.2.1
 
 - Version kept in step with the Python SDK, whose 1.2.1 adds Claude Code hooks (`steerplane claude-code install`). No change to the TypeScript API.

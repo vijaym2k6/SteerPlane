@@ -3,7 +3,7 @@
 All notable changes to SteerPlane are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.2.2]
 
 Six more coding agents: Codex, Antigravity, OpenCode, OpenClaw, Gemini CLI and GitHub Copilot CLI.
 
@@ -27,6 +27,8 @@ Six more coding agents: Codex, Antigravity, OpenCode, OpenClaw, Gemini CLI and G
   the agent, or `coding-agents...` for every agent including Claude Code; patterns use Claude Code
   tool names (`Bash(...)`, `Write(...)`, `Edit(...)`) and also the agent's own; spend and token
   limits; one run per session named `<agent>:<key name>`. Hook policies are not sent to SDK runs.
+- Codex, Gemini CLI and Copilot CLI hooks also send the session's working folder, so a server can
+  name the run after the project.
 - Tested against the real agents (Codex 0.174.0, Antigravity 1.0.14, OpenCode 1.19.5, OpenClaw
   2026.12.3, Copilot CLI 1.0.67; Gemini CLI 0.72.0 against a local stand-in for the Gemini API):
   allowed call, denied call, approval pattern, `.env` write, server down, and a spend limit

@@ -5,7 +5,7 @@
  * Uses native fetch (Node 18+). Gracefully degrades if API is unreachable.
  */
 
-const SDK_VERSION = "1.2.1";
+const SDK_VERSION = "1.2.2";
 
 /** A policy saved on the server (dashboard or REST API). */
 export interface ServerPolicy {

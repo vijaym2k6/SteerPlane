@@ -92,6 +92,10 @@ with sp.run(max_cost_usd=10.0, max_steps=50) as run:
     run.log_step("generate_response", tokens=1240, cost=0.008, latency_ms=320)
 ```
 
+## What's New in v1.2.2
+
+- **Six more coding agents.** `steerplane <agent> install` adds SteerPlane to OpenAI Codex, Google Antigravity, OpenCode, OpenClaw, Gemini CLI and GitHub Copilot CLI (`codex`, `antigravity`, `opencode`, `openclaw`, `gemini-cli`, `copilot`). Tool calls are checked before they run, token usage is counted from each agent's own records, and spend and token limits stop the session. `--save-key` stores the key in `~/.steerplane/credentials.json`. Policies named `coding-agents...` apply to every agent, Claude Code included. Replit Agent has no hook API, so it is not supported.
+
 ## What's New in v1.2.1
 
 - **Claude Code hooks.** `steerplane claude-code install` adds SteerPlane's hooks to Claude Code. Tool calls are checked before they run, token usage is read from the session transcript and counted (only ids, model names and token counts are sent), prompts are refused once a spend or token limit is reached, and the run ends with the session. Works with your own SteerPlane API (set `STEERPLANE_API_URL`) or SteerPlane Cloud.

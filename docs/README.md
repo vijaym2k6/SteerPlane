@@ -1,6 +1,6 @@
 # SteerPlane Documentation
 
-Welcome to the SteerPlane v1.2.1 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
+Welcome to the SteerPlane v1.2.2 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
 
 ## Documentation Pages
 
@@ -28,6 +28,11 @@ Welcome to the SteerPlane v1.2.1 documentation. **The safety layer for the AGI e
                                          │   Dashboard   │
                                          └───────────────┘
 ```
+
+## What's New in v1.2.2
+
+- **Six more coding agents.** `steerplane <agent> install` adds SteerPlane to OpenAI Codex, Google Antigravity, OpenCode, OpenClaw, Gemini CLI and GitHub Copilot CLI (`codex`, `antigravity`, `opencode`, `openclaw`, `gemini-cli`, `copilot`). Tool calls are checked before they run, token usage is counted from each agent's own records, and spend and token limits stop the session. `--save-key` stores the key in `~/.steerplane/credentials.json`. Policies named `coding-agents...` apply to every agent, Claude Code included. Replit Agent has no hook API, so it is not supported.
+- **API:** `POST /hooks/{agent}`, with the same checks as `/hooks/claude-code`.
 
 ## What's New in v1.2.1
 
