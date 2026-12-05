@@ -3,6 +3,38 @@
 All notable changes to SteerPlane are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+Six more coding agents: Codex, Antigravity, OpenCode, OpenClaw, Gemini CLI and GitHub Copilot CLI.
+
+### Added
+- **`steerplane <agent> install|uninstall`** for `codex`, `antigravity`, `opencode`, `openclaw`,
+  `gemini-cli` and `copilot` (`--scope user|project`, `--url`, `--save-key`). Command-hook agents
+  get entries in their own hook file (other hooks kept, `.bak` written); OpenCode gets a plugin
+  file; OpenClaw gets a plugin folder that is registered with `openclaw plugins install --link`
+  when `openclaw` is on the PATH (with the options each OpenClaw version accepts). `--save-key`
+  writes `~/.steerplane/credentials.json`. The OpenClaw plugin reads its key from that file or
+  its OpenClaw config, never from environment variables, which OpenClaw's plugin scanner blocks.
+- **`python -m steerplane.agent_hooks hook <agent>`**, the hook command those agents run. It checks
+  each tool call with the server before it runs (refused if the server can't be reached or answers
+  something it can't read) and sends the token counts of each model call once, read from the
+  agent's own event or session file: Codex PostModelRequest, Antigravity's transcript, Gemini CLI's
+  session file, Copilot CLI's usage records. The OpenCode plugin counts each model step; the
+  OpenClaw plugin counts each saved reply and gates new turns. Only tool names, what a tool acts on
+  (commands, paths, URLs, the file names a patch touches), session ids, model names and token
+  counts are sent, never file contents, prompts or replies.
+- **API: `POST /hooks/{agent}`** with the same checks as `/hooks/claude-code`: policies named after
+  the agent, or `coding-agents...` for every agent including Claude Code; patterns use Claude Code
+  tool names (`Bash(...)`, `Write(...)`, `Edit(...)`) and also the agent's own; spend and token
+  limits; one run per session named `<agent>:<key name>`. Hook policies are not sent to SDK runs.
+- Tested against the real agents (Codex 0.174.0, Antigravity 1.0.14, OpenCode 1.19.5, OpenClaw
+  2026.12.3, Copilot CLI 1.0.67; Gemini CLI 0.72.0 against a local stand-in for the Gemini API):
+  allowed call, denied call, approval pattern, `.env` write, server down, and a spend limit
+  crossed mid-session. Token counts matched each agent's own records exactly.
+
+### Not supported
+- Replit Agent (no hook or plugin API). Cursor, Windsurf and Kiro are not covered yet.
+
 ## [1.2.1]
 
 Claude Code sessions: spend and token limits, and runs that end.

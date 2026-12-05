@@ -14,6 +14,31 @@ from ..models.policy import Policy
 
 CLAUDE_CODE_POLICY_PREFIX = "claude-code"
 
+# Coding agents whose hooks send their tool calls to /hooks/<agent>. A policy whose
+# name starts with an agent's name applies to that agent; one whose name starts
+# with "coding-agents" applies to all of them. Neither applies to SDK runs.
+CODING_AGENTS = (
+    "claude-code",
+    "codex",
+    "antigravity",
+    "opencode",
+    "openclaw",
+    "gemini-cli",
+    "copilot",
+)
+SHARED_HOOK_POLICY_PREFIX = "coding-agents"
+
+
+def hook_policy_prefixes(agent: str) -> tuple[str, str]:
+    """The policy name prefixes that apply to one coding agent's hook."""
+    return (agent, SHARED_HOOK_POLICY_PREFIX)
+
+
+def is_hook_policy(policy) -> bool:
+    """A policy meant for a coding agent's hooks, not for SDK runs."""
+    name = (policy.name or "").strip().lower()
+    return any(name.startswith(p) for p in (*CODING_AGENTS, SHARED_HOOK_POLICY_PREFIX))
+
 
 def is_claude_code_policy(policy) -> bool:
     """A policy whose name starts with "claude-code" applies to Claude Code, not SDK runs."""

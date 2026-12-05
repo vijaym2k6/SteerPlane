@@ -15,6 +15,8 @@ Commands:
     claude-code install    Add SteerPlane's hooks to Claude Code
     claude-code uninstall  Remove them again
     claude-code hook       Run by Claude Code itself on each event
+    codex | antigravity | gemini-cli | copilot | opencode | openclaw install
+                           Add SteerPlane's checks to another coding agent
 """
 
 import json
@@ -31,6 +33,12 @@ except ImportError:
         from .claude_code import main as _claude_code_main
 
         sys.exit(_claude_code_main(sys.argv[2:]))
+    if sys.argv[1:2] in (["codex"], ["antigravity"], ["gemini-cli"], ["copilot"]) and sys.argv[
+        2:3
+    ] == ["hook"]:
+        from .agent_hooks import main as _agent_hooks_main
+
+        sys.exit(_agent_hooks_main(["hook", sys.argv[1], *sys.argv[3:]]))
     print("SteerPlane CLI requires 'click'. Install with:\n  pip install steerplane[cli]")
     sys.exit(1)
 
@@ -409,6 +417,147 @@ def claude_code_hook(fail_closed, url):
     out = claude_code.safe_run_hook(sys.stdin.read(), fail_closed=fail_closed, url=url)
     if out:
         click.echo(json.dumps(out))
+
+
+# ─── other coding agents ─────────────────────────────────────────────────
+
+_AGENT_TITLES = {
+    "codex": "OpenAI Codex (CLI and app)",
+    "antigravity": "Google Antigravity (CLI, IDE and app)",
+    "gemini-cli": "Google Gemini CLI",
+    "copilot": "GitHub Copilot CLI",
+    "opencode": "OpenCode",
+    "openclaw": "OpenClaw",
+}
+_AGENT_SCOPES = {
+    "codex": "user = ~/.codex/hooks.json; project = .codex/hooks.json (Codex asks you to "
+    "trust new hooks in /hooks before they run).",
+    "antigravity": "user = ~/.gemini/config/hooks.json; project = .agents/hooks.json.",
+    "gemini-cli": "user = ~/.gemini/settings.json; project = .gemini/settings.json.",
+    "copilot": "user = ~/.copilot/hooks/steerplane.json; project = .github/hooks/steerplane.json.",
+    "opencode": "user = ~/.config/opencode/plugin/steerplane.js; "
+    "project = .opencode/plugin/steerplane.js.",
+    "openclaw": "OpenClaw plugins are always per user.",
+}
+
+
+def _save_key_or_exit(save_key: bool) -> None:
+    from . import agent_hooks
+
+    if not save_key:
+        return
+    key = os.getenv("STEERPLANE_API_KEY", "").strip()
+    if not key:
+        click.echo(
+            click.style("[X] --save-key needs STEERPLANE_API_KEY set in this shell.", fg="red")
+        )
+        sys.exit(1)
+    try:
+        path = agent_hooks.save_key(key)
+    except (ValueError, OSError) as exc:
+        click.echo(click.style(f"[X] {exc}", fg="red"))
+        sys.exit(1)
+    click.echo(f"     Key saved to {path} (readable by your user only). Keep it out of git.")
+
+
+def _make_agent_group(agent: str):
+    @cli.group(
+        agent, help=f"Check {_AGENT_TITLES[agent]} with SteerPlane: rules, spend and token limits."
+    )
+    def group():
+        pass
+
+    @group.command(
+        "install", help=f"Add SteerPlane to {_AGENT_TITLES[agent]}. " + _AGENT_SCOPES[agent]
+    )
+    @click.option(
+        "--scope", type=click.Choice(["user", "project"]), default="user", show_default=True
+    )
+    @click.option("--url", default=None, help="Hook URL, if you run your own SteerPlane server.")
+    @click.option(
+        "--save-key",
+        is_flag=True,
+        help="Store STEERPLANE_API_KEY from this shell in ~/.steerplane/credentials.json,"
+        " so the agent has it however it starts.",
+    )
+    def install(scope, url, save_key):
+        from . import agent_hooks
+
+        url = url or agent_hooks.hook_url(agent)
+        try:
+            if agent == "opencode":
+                path = agent_hooks.install_opencode(scope, url=url)
+            elif agent == "openclaw":
+                path, commands, ran = agent_hooks.install_openclaw(url=url)
+            else:
+                path = agent_hooks.install_command_agent(agent, scope, url=url)
+        except (ValueError, OSError) as exc:
+            click.echo(click.style(f"[X] {exc}", fg="red"))
+            sys.exit(1)
+        except Exception as exc:  # e.g. an openclaw command failed
+            click.echo(click.style(f"[X] {exc}", fg="red"))
+            sys.exit(1)
+        click.echo(click.style(f"[OK] SteerPlane written to {path}", fg="green"))
+        click.echo(f"     Server: {url}")
+        _save_key_or_exit(save_key)
+        if agent == "openclaw" and not ran:
+            click.echo("openclaw isn't on your PATH. Run these to load the plugin:")
+            for args in commands:
+                click.echo("  openclaw " + " ".join(args))
+        if agent == "openclaw" and not save_key and not agent_hooks.credentials_path().exists():
+            click.echo(
+                "Next: run this again with --save-key (STEERPLANE_API_KEY set in this shell), or "
+                "set plugins.entries.steerplane.config.apiKey in OpenClaw. The OpenClaw plugin "
+                "doesn't read environment variables (OpenClaw's scanner blocks plugins that do)."
+            )
+        elif agent != "openclaw" and not save_key and not agent_hooks.load_key():
+            click.echo(
+                "Next: set STEERPLANE_API_KEY to your SteerPlane key (it starts with "
+                "sk_sp_) where the agent starts, or run this again with --save-key."
+            )
+        if agent == "codex":
+            click.echo(
+                "Then open Codex and trust the new hooks in /hooks (Codex skips "
+                "hooks it hasn't been told to trust)."
+            )
+        else:
+            click.echo("Then restart the agent.")
+
+    @group.command("uninstall", help=f"Remove SteerPlane from {_AGENT_TITLES[agent]}.")
+    @click.option("--scope", type=click.Choice(["user", "project"]), default="user")
+    def uninstall(scope):
+        from . import agent_hooks
+
+        if agent == "opencode":
+            path = agent_hooks.opencode_plugin_path(scope)
+            if path.exists():
+                path.unlink()
+                click.echo(f"Removed {path}")
+            else:
+                click.echo("No SteerPlane plugin found.")
+            return
+        if agent == "openclaw":
+            click.echo("Run: openclaw plugins disable steerplane")
+            return
+        path = agent_hooks.uninstall_command_agent(agent, scope)
+        click.echo(f"SteerPlane removed from {path}" if path else "No config file found.")
+
+    if agent in ("codex", "antigravity", "gemini-cli", "copilot"):
+
+        @group.command("hook", help=f"Run by {_AGENT_TITLES[agent]} on each hook event.")
+        @click.option("--url", default=None, help="Hook URL (written by install).")
+        def hook(url):
+            from . import agent_hooks
+
+            out = agent_hooks.run_hook(agent, sys.stdin.read(), url=url)
+            if out is not None:
+                click.echo(json.dumps(out))
+
+    return group
+
+
+for _agent in _AGENT_TITLES:
+    _make_agent_group(_agent)
 
 
 # ─── Entry point ─────────────────────────────────────────────────────────

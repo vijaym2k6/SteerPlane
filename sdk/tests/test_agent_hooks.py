@@ -1,0 +1,582 @@
+"""Hook commands and plugins for Codex, Antigravity, Gemini CLI, Copilot CLI,
+OpenCode and OpenClaw (steerplane.agent_hooks).
+
+The payload shapes used here were captured from real runs of each agent
+(Codex 0.174.0, agy 1.0.14, Gemini CLI 0.72.0, Copilot CLI 1.0.67,
+OpenCode 1.19.5, OpenClaw 2026.12.3).
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+
+import pytest
+
+from steerplane import agent_hooks as ah
+
+
+@pytest.fixture(autouse=True)
+def _isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("STEERPLANE_HOME", str(tmp_path / "sphome"))
+    monkeypatch.setenv("STEERPLANE_API_KEY", "sk_sp_test_key")
+    monkeypatch.delenv("STEERPLANE_API_URL", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.delenv("COPILOT_HOME", raising=False)
+    monkeypatch.delenv("GEMINI_CLI_HOME", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+
+class FakeServer:
+    """Stands in for ``ah.post``: records bodies, answers with ``answer``."""
+
+    def __init__(self, answer=None, error=None):
+        self.answer = {"decision": None, "reason": ""} if answer is None else answer
+        self.error = error
+        self.bodies: list[dict] = []
+
+    def __call__(self, body, key, url, timeout=ah._TIMEOUT_SEC):
+        self.bodies.append(body)
+        if self.error:
+            raise self.error
+        return self.answer
+
+
+@pytest.fixture()
+def server(monkeypatch):
+    fake = FakeServer()
+    monkeypatch.setattr(ah, "post", fake)
+    return fake
+
+
+URL = "http://localhost:9/hooks/x"
+
+
+# ─── what a tool acts on ─────────────────────────────────────────────────
+
+
+def test_arguments_take_commands_paths_and_urls_only():
+    args = ah.extract_arguments(
+        "write_file", {"file_path": "a/.env", "content": "SECRET=1", "url": "https://x"}
+    )
+    assert args == ["a/.env", "https://x"]  # never the content
+
+
+def test_patch_gives_file_names_not_contents():
+    patch = (
+        "*** Begin Patch\n*** Add File: .env\n+TOKEN=abc\n"
+        "*** Update File: src/app.py\n@@\n-a\n+b\n*** End Patch"
+    )
+    assert ah.extract_arguments("apply_patch", {"input": patch}) == [".env", "src/app.py"]
+    # Codex often runs apply_patch through its shell tool.
+    shell = {"command": f"apply_patch << 'PATCH'\n{patch}\nPATCH"}
+    assert ah.extract_arguments("Bash", shell) == [".env", "src/app.py"]
+
+
+def test_arguments_are_capped():
+    args = ah.extract_arguments("x", {"command": "y" * 5000, "path": ["p"] * 3})
+    assert len(args[0]) == ah._ARG_CAP
+    assert args[1:] == ["p"]  # duplicates dropped
+
+
+def test_tool_aliases():
+    assert ah.tool_alias("codex", "Bash") == "Bash"
+    assert ah.tool_alias("codex", "apply_patch") == "Edit"
+    assert (
+        ah.tool_alias("codex", "Bash", {"command": "apply_patch <<X\n*** Begin Patch\n"}) == "Edit"
+    )
+    assert ah.tool_alias("antigravity", "run_command") == "Bash"
+    assert (
+        ah.tool_alias("antigravity", "call_mcp_tool", {"ServerName": "gh", "ToolName": "push"})
+        == "mcp__gh__push"
+    )
+    assert ah.tool_alias("gemini-cli", "write_file") == "Write"
+    assert ah.tool_alias("openclaw", "exec") == "Bash"
+    assert ah.tool_alias("opencode", "bash") == "Bash"
+
+
+# ─── talking to the server ───────────────────────────────────────────────
+
+
+def test_no_key_refuses_without_calling(monkeypatch, server):
+    monkeypatch.delenv("STEERPLANE_API_KEY")
+    verdict = ah.ask_server({}, URL)
+    assert verdict.decision == "deny" and not verdict.reached and not verdict.unreachable
+    assert server.bodies == []
+
+
+def test_unreachable_server_refuses(monkeypatch):
+    def boom(*a, **k):
+        raise urllib.error.URLError("refused")
+
+    monkeypatch.setattr(ah, "post", boom)
+    verdict = ah.ask_server({}, URL)
+    assert verdict.decision == "deny" and verdict.unreachable and not verdict.reached
+
+
+def test_unreadable_answer_refuses(monkeypatch):
+    def bad(*a, **k):
+        raise ValueError("not json")
+
+    monkeypatch.setattr(ah, "post", bad)
+    assert ah.ask_server({}, URL).decision == "deny"
+    monkeypatch.setattr(ah, "post", lambda *a, **k: ["not", "a", "dict"])
+    verdict = ah.ask_server({}, URL)
+    assert verdict.decision == "deny" and verdict.unreachable
+
+
+def test_server_decisions_pass_through(server):
+    assert ah.ask_server({}, URL).decision is None
+    server.answer = {"decision": "ask", "reason": "SteerPlane: approve?"}
+    verdict = ah.ask_server({}, URL)
+    assert (verdict.decision, verdict.reason, verdict.reached) == (
+        "ask",
+        "SteerPlane: approve?",
+        True,
+    )
+
+
+# ─── Codex ───────────────────────────────────────────────────────────────
+
+
+def test_codex_usage_subtracts_cache_reads_and_writes():
+    # Codex's own test (codex-api/src/sse/responses.rs): input 100 = 40 cached + 60 written.
+    items = ah.codex_usage(
+        {
+            "model": "gpt-5-mini",
+            "request_id": "r1",
+            "attempt_number": 1,
+            "token_usage": {
+                "input_tokens": 100,
+                "cached_input_tokens": 40,
+                "cache_write_input_tokens": 60,
+                "output_tokens": 10,
+                "reasoning_output_tokens": 5,
+                "total_tokens": 110,
+            },
+        }
+    )
+    assert items == [
+        {
+            "message_id": "codex:r1:1",
+            "model": "gpt-5-mini",
+            "input_tokens": 0,
+            "output_tokens": 10,  # reasoning is already inside output
+            "cache_read_input_tokens": 40,
+            "cache_creation_input_tokens": 60,
+        }
+    ]
+
+
+def test_codex_deny_and_ask_become_a_refusal(server):
+    server.answer = {"decision": "deny", "reason": "SteerPlane: no"}
+    out, _ = ah.codex_handle(
+        {
+            "hook_event_name": "PreToolUse",
+            "session_id": "s",
+            "tool_name": "Bash",
+            "tool_input": {"command": "rm -rf /"},
+        },
+        URL,
+    )
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert server.bodies[0]["steerplane_arguments"] == ["rm -rf /"]
+    server.answer = {"decision": "ask", "reason": "SteerPlane: approve"}
+    out, _ = ah.codex_handle(
+        {
+            "hook_event_name": "PreToolUse",
+            "session_id": "s",
+            "tool_name": "Bash",
+            "tool_input": {"command": "git push"},
+        },
+        URL,
+    )
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "can't ask" in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def test_codex_allow_prints_nothing_and_stop_prints_json(server):
+    out, _ = ah.codex_handle(
+        {
+            "hook_event_name": "PreToolUse",
+            "session_id": "s",
+            "tool_name": "Bash",
+            "tool_input": {"command": "ls"},
+        },
+        URL,
+    )
+    assert out is None
+    assert ah.codex_handle({"hook_event_name": "Stop", "session_id": "s"}, URL)[0] == {}
+
+
+# ─── Antigravity ─────────────────────────────────────────────────────────
+
+
+def _agy_tool(name="run_command", args=None):
+    return {
+        "hookEventName": "PreToolUse",
+        "conversationId": "c1",
+        "toolCall": {"id": "t1", "name": name, "args": args or {"CommandLine": "ls"}},
+    }
+
+
+def test_antigravity_decisions(server):
+    assert ah.antigravity_handle(_agy_tool(), URL)[0] == {"decision": "allow"}
+    server.answer = {"decision": "ask", "reason": "SteerPlane: approve"}
+    assert ah.antigravity_handle(_agy_tool(), URL)[0]["decision"] == "force_ask"
+    server.answer = {"decision": "deny", "reason": "SteerPlane: no"}
+    out = ah.antigravity_handle(_agy_tool("write_file", {"TargetFile": "a/.env"}), URL)[0]
+    assert out == {"decision": "deny", "reason": "SteerPlane: no"}
+    assert server.bodies[-1]["steerplane_tool_alias"] == "Write"
+    assert server.bodies[-1]["steerplane_arguments"] == ["a/.env"]
+
+
+def test_antigravity_usage_reads_new_lines_once(tmp_path, server):
+    transcript = tmp_path / "transcript.jsonl"
+    rows = [
+        {
+            "step_index": 1,
+            "model": "gemini-x",
+            "input_tokens": 32453,
+            "cache_read_tokens": 0,
+            "output_tokens": 109,
+        },
+        {"step_index": 2, "type": "TOOL"},
+        {
+            "step_index": 3,
+            "model": "gemini-x",
+            "input_tokens": 2192,
+            "cache_read_tokens": 30404,
+            "output_tokens": 17,
+        },
+    ]
+    transcript.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    event = {
+        "hookEventName": "PreInvocation",
+        "conversationId": "c1",
+        "transcriptPath": str(transcript),
+    }
+    ah.antigravity_handle(event, URL)
+    usage = server.bodies[-1]["steerplane_usage"]
+    assert [u["input_tokens"] for u in usage] == [32453, 2192]  # cache is not inside input
+    assert [u["cache_read_input_tokens"] for u in usage] == [0, 30404]
+    ah.antigravity_handle(event, URL)
+    assert "steerplane_usage" not in server.bodies[-1]  # nothing new
+
+
+def test_antigravity_over_limit_terminates_the_turn(server):
+    server.answer = {"decision": "deny", "reason": "SteerPlane: limit"}
+    out = ah.antigravity_handle({"hookEventName": "PreInvocation", "conversationId": "c"}, URL)[0]
+    assert out["terminationBehavior"] == "terminate"
+
+
+def test_antigravity_unreachable_does_not_terminate_but_blocks_tools(monkeypatch):
+    def boom(*a, **k):
+        raise urllib.error.URLError("refused")
+
+    monkeypatch.setattr(ah, "post", boom)
+    assert (
+        ah.antigravity_handle({"hookEventName": "PreInvocation", "conversationId": "c"}, URL)[0]
+        == {}
+    )
+    assert ah.antigravity_handle(_agy_tool(), URL)[0]["decision"] == "deny"
+
+
+# ─── Gemini CLI ──────────────────────────────────────────────────────────
+
+
+def _gemini_file(tmp_path):
+    path = tmp_path / "session.jsonl"
+    reply = {
+        "id": "m1",
+        "type": "gemini",
+        "model": "gemini-2.5-flash",
+        "content": "",
+        "tokens": {
+            "input": 1000,
+            "output": 20,
+            "cached": 400,
+            "thoughts": 5,
+            "tool": 0,
+            "total": 1025,
+        },
+    }
+    lines = [
+        {"sessionId": "s", "kind": "main"},
+        {"id": "u1", "type": "user", "content": [{"text": "go"}]},
+        reply,
+        {"$set": {"lastUpdated": "x"}},
+        {**reply, "toolCalls": [{"name": "run_shell_command"}]},  # same reply, rewritten
+        {
+            "id": "m2",
+            "type": "gemini",
+            "model": "gemini-2.5-flash",
+            "content": "done",
+            "tokens": {
+                "input": 1100,
+                "output": 3,
+                "cached": 800,
+                "thoughts": 0,
+                "tool": 7,
+                "total": 1110,
+            },
+        },
+    ]
+    path.write_text("".join(json.dumps(r) + "\n" for r in lines), encoding="utf-8")
+    return path
+
+
+def test_gemini_usage_from_jsonl(tmp_path):
+    state: dict = {}
+    items = ah.gemini_usage({"transcript_path": str(_gemini_file(tmp_path))}, state)
+    assert items == [
+        {
+            "message_id": "gemini:m1",
+            "model": "gemini-2.5-flash",
+            "input_tokens": 600,
+            "output_tokens": 25,
+            "cache_read_input_tokens": 400,
+        },
+        {
+            "message_id": "gemini:m2",
+            "model": "gemini-2.5-flash",
+            "input_tokens": 307,
+            "output_tokens": 3,
+            "cache_read_input_tokens": 800,
+        },
+    ]
+    assert ah.gemini_usage({"transcript_path": str(_gemini_file(tmp_path))}, state) == []
+
+
+def test_gemini_usage_from_one_json_document(tmp_path):
+    path = tmp_path / "old.json"
+    path.write_text(
+        json.dumps(
+            {
+                "messages": [
+                    {
+                        "id": "a",
+                        "type": "gemini",
+                        "model": "gemini-2.5-pro",
+                        "tokens": {"input": 10, "output": 2, "cached": 0, "thoughts": 1, "tool": 0},
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    items = ah.gemini_usage({"transcript_path": str(path)}, {})
+    assert [(i["input_tokens"], i["output_tokens"]) for i in items] == [(10, 3)]
+
+
+def test_gemini_before_tool_sends_usage_then_decides(tmp_path, server):
+    server.answer = {"decision": "deny", "reason": "SteerPlane: limit"}
+    out, _ = ah.gemini_handle(
+        {
+            "hook_event_name": "BeforeTool",
+            "session_id": "g1",
+            "tool_name": "run_shell_command",
+            "tool_input": {"command": "ls"},
+            "transcript_path": str(_gemini_file(tmp_path)),
+        },
+        URL,
+    )
+    assert out == {"decision": "deny", "reason": "SteerPlane: limit"}
+    body = server.bodies[-1]
+    assert body["steerplane_tool_alias"] == "Bash" and len(body["steerplane_usage"]) == 2
+
+
+# ─── Copilot CLI ─────────────────────────────────────────────────────────
+
+
+def _copilot_events(tmp_path, session="abc-123"):
+    folder = tmp_path / ".copilot" / "session-state" / session
+    folder.mkdir(parents=True)
+    record = {
+        "type": "session.usage_record",
+        "id": "rec-1",
+        "data": {
+            "usage": {
+                "model": "gpt-6-luna",
+                "inputTokens": 16966,
+                "outputTokens": 110,
+                "cacheReadTokens": 0,
+                "cacheWriteTokens": 16963,
+                "copilotUsage": {
+                    "tokenDetails": [
+                        {"tokenType": "input", "tokenCount": 3},
+                        {"tokenType": "cache_read", "tokenCount": 0},
+                        {"tokenType": "cache_write", "tokenCount": 16963},
+                        {"tokenType": "output", "tokenCount": 110},
+                    ]
+                },
+            }
+        },
+    }
+    (folder / "events.jsonl").write_text(
+        json.dumps({"type": "session.start"}) + "\n" + json.dumps(record) + "\n", encoding="utf-8"
+    )
+    return folder
+
+
+def test_copilot_usage_from_session_events(tmp_path, monkeypatch):
+    monkeypatch.setenv("COPILOT_HOME", str(tmp_path / ".copilot"))
+    _copilot_events(tmp_path)
+    state: dict = {}
+    items = ah.copilot_usage({"session_id": "abc-123"}, state)
+    assert items == [
+        {
+            "message_id": "copilot:rec-1",
+            "model": "gpt-6-luna",
+            "input_tokens": 3,
+            "output_tokens": 110,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 16963,
+        }
+    ]
+    assert ah.copilot_usage({"session_id": "abc-123"}, state) == []
+
+
+def test_copilot_session_id_cannot_leave_the_folder():
+    assert ah.copilot_events_path({"session_id": "../../etc"}) is None
+    assert ah.copilot_events_path({"session_id": ".."}) is None
+
+
+def test_copilot_decisions(server):
+    event = {
+        "hook_event_name": "PreToolUse",
+        "session_id": "x",
+        "tool_name": "Bash",
+        "tool_input": {"command": "git push"},
+    }
+    assert ah.copilot_handle(event, URL)[0] is None
+    server.answer = {"decision": "ask", "reason": "SteerPlane: approve"}
+    assert ah.copilot_handle(event, URL)[0] == {
+        "permissionDecision": "ask",
+        "permissionDecisionReason": "SteerPlane: approve",
+    }
+
+
+# ─── failing safe ────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("agent", ah.COMMAND_AGENTS)
+def test_unreadable_event_refuses(agent):
+    out = ah.run_hook(agent, "not json")
+    assert "deny" in json.dumps(out)
+
+
+def test_crash_in_a_handler_refuses_the_tool_call(monkeypatch):
+    def crash(event, url):
+        raise RuntimeError("bug")
+
+    monkeypatch.setitem(ah.HANDLERS, "codex", crash)
+    out = ah.run_hook("codex", json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash"}))
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_usage_is_not_marked_sent_without_a_key(tmp_path, monkeypatch, server):
+    monkeypatch.delenv("STEERPLANE_API_KEY")
+    event = {
+        "hook_event_name": "AfterAgent",
+        "session_id": "g2",
+        "transcript_path": str(_gemini_file(tmp_path)),
+    }
+    ah.gemini_handle(event, URL)
+    monkeypatch.setenv("STEERPLANE_API_KEY", "sk_sp_test_key")
+    ah.gemini_handle(event, URL)
+    assert len(server.bodies[-1]["steerplane_usage"]) == 2  # sent once the key is there
+
+
+# ─── installers ──────────────────────────────────────────────────────────
+
+
+def test_codex_install_keeps_other_hooks_and_is_idempotent(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    theirs = {
+        "hooks": {
+            "PreToolUse": [
+                {"matcher": "Bash", "hooks": [{"type": "command", "command": "their-check"}]}
+            ]
+        }
+    }
+    (tmp_path / "hooks.json").write_text(json.dumps(theirs), encoding="utf-8")
+    for _ in range(2):
+        path = ah.install_command_agent("codex", url="http://h/hooks/codex")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    pre = data["hooks"]["PreToolUse"]
+    assert len(pre) == 2 and pre[0]["hooks"][0]["command"] == "their-check"
+    ours = pre[1]["hooks"][0]
+    assert ours["onFailure"] == "block"  # a crashed hook must not let the call run
+    assert ours["commandWindows"].startswith("& '")
+    assert data["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"] <= 3
+    ah.uninstall_command_agent("codex")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data == theirs
+
+
+def test_antigravity_command_works_in_cmd_and_sh(tmp_path):
+    for windows in (True, False):
+        path = ah.install_command_agent("antigravity", "project", tmp_path, "http://h/x", windows)
+        command = json.loads(path.read_text())["steerplane"]["PreToolUse"][0]["hooks"][0]["command"]
+        assert command.startswith('"') and "&" not in command
+
+
+def test_gemini_install_uses_milliseconds_and_gemini_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_CLI_HOME", str(tmp_path))
+    path = ah.install_command_agent("gemini-cli", url="http://h/x", windows=True)
+    assert path == tmp_path / ".gemini" / "settings.json"
+    hooks = json.loads(path.read_text())["hooks"]
+    assert hooks["BeforeTool"][0]["hooks"][0]["timeout"] == 15000
+    assert hooks["BeforeTool"][0]["hooks"][0]["command"].startswith("& '")
+
+
+def test_copilot_install_runs_python_without_a_shell(tmp_path):
+    path = ah.install_command_agent("copilot", "project", tmp_path, "http://h/x")
+    assert path == tmp_path / ".github" / "hooks" / "steerplane.json"
+    hook = json.loads(path.read_text())["hooks"]["PreToolUse"][0]
+    assert hook["args"][-2:] == ["--url", "http://h/x"] and "command" not in hook
+    ah.uninstall_command_agent("copilot", "project", tmp_path)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("agent", ah.PLUGIN_AGENTS)
+def test_plugins_render_with_the_url_and_no_placeholders(agent):
+    source = ah.render_plugin(agent, "http://h/hooks/x")
+    assert '"http://h/hooks/x"' in source
+    assert "__URL__" not in source and "__ALIASES__" not in source and "__FIELDS__" not in source
+
+
+def test_opencode_plugin_counts_step_parts_and_root_sessions():
+    source = ah.render_plugin("opencode", "http://h")
+    assert '"step-finish"' in source and "rootSession" in source
+
+
+def test_openclaw_plugin_has_turn_gate_and_per_reply_usage():
+    source = ah.render_plugin("openclaw", "http://h")
+    for hook in ("before_tool_call", "before_message_write", "before_agent_run", "llm_output"):
+        assert f'api.on("{hook}"' in source
+
+
+def test_openclaw_plugin_folder(tmp_path):
+    folder = ah.write_openclaw_plugin("http://h/hooks/openclaw")
+    manifest = json.loads((folder / "openclaw.plugin.json").read_text())
+    assert manifest["id"] == "steerplane"
+    commands = ah.openclaw_commands(folder)
+    assert commands[0][:2] == ["plugins", "install"] and "--link" in commands[0]
+    assert ["plugins", "enable", "steerplane"] in commands
+
+
+def test_openclaw_plugin_never_reads_the_environment(tmp_path, monkeypatch):
+    # OpenClaw 2026.4's install scanner blocks plugins that read env vars and send data.
+    monkeypatch.setenv("STEERPLANE_HOME", str(tmp_path / "custom"))
+    source = ah.render_plugin("openclaw", "http://h")
+    assert "process.env" not in source
+    assert json.dumps(str(tmp_path / "custom" / "credentials.json")) in source
+    assert "process.env.STEERPLANE_API_KEY" in ah.render_plugin("opencode", "http://h")
+
+
+def test_openclaw_commands_for_older_versions(tmp_path):
+    old = ah.openclaw_commands(tmp_path, accept_capabilities=False)
+    assert old[0] == ["plugins", "install", "--link", tmp_path.as_posix()]  # no --force
+    assert all(cmd[0] != "config" for cmd in old)
