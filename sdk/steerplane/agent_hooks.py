@@ -448,6 +448,7 @@ def codex_handle(event: dict, url: str) -> tuple[dict | None, int]:
             "steerplane_arguments": extract_arguments(tool, event.get("tool_input")),
             "tool_use_id": event.get("tool_use_id"),
             "permission_mode": event.get("permission_mode"),
+            "cwd": event.get("cwd"),
         }
         verdict = ask_server(body, url)
         if verdict.decision is None:
@@ -682,6 +683,7 @@ def gemini_handle(event: dict, url: str) -> tuple[dict | None, int]:
                 "tool_name": tool,
                 "steerplane_tool_alias": tool_alias("gemini-cli", tool),
                 "steerplane_arguments": extract_arguments(tool, event.get("tool_input")),
+                "cwd": event.get("cwd"),
             }
         )
         if verdict.decision is None:
@@ -812,6 +814,7 @@ def copilot_handle(event: dict, url: str) -> tuple[dict | None, int]:
                 "tool_name": tool,
                 "steerplane_tool_alias": tool,
                 "steerplane_arguments": extract_arguments(tool, event.get("tool_input")),
+                "cwd": event.get("cwd"),
             }
         )
         if verdict.decision is None:
