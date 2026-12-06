@@ -40,6 +40,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+from . import content_scan
 from .utils import resolve_localhost
 
 DEFAULT_SERVER = "https://cloud-api.steerplane.com"
@@ -47,6 +48,10 @@ COMMAND_AGENTS = ("codex", "antigravity", "gemini-cli", "copilot")
 PLUGIN_AGENTS = ("opencode", "openclaw")
 AGENTS = COMMAND_AGENTS + PLUGIN_AGENTS
 _TIMEOUT_SEC = 8
+# Agents whose hooks can't ask the user tell the server so; SteerPlane Cloud then
+# holds the call for an answer on its Approvals page, for up to this long.
+APPROVAL_WAIT_SEC = 60
+_TOOL_TIMEOUT_SEC = APPROVAL_WAIT_SEC + 15
 _SHORT_TIMEOUT_SEC = 2.5  # Codex gives SessionEnd hooks 3 seconds at most
 _ARG_CAP = 500
 _MAX_ARGUMENTS = 8
@@ -448,11 +453,14 @@ def codex_handle(event: dict, url: str) -> tuple[dict | None, int]:
             "tool_name": tool,
             "steerplane_tool_alias": tool_alias("codex", tool, event.get("tool_input")),
             "steerplane_arguments": extract_arguments(tool, event.get("tool_input")),
+            "steerplane_content_findings": content_scan.content_findings(event.get("tool_input")),
             "tool_use_id": event.get("tool_use_id"),
             "permission_mode": event.get("permission_mode"),
             "cwd": event.get("cwd"),
+            "steerplane_can_ask": False,
+            "steerplane_wait_sec": APPROVAL_WAIT_SEC,
         }
-        verdict = ask_server(body, url)
+        verdict = ask_server(body, url, timeout=_TOOL_TIMEOUT_SEC)
         if verdict.decision is None:
             return None, 0
         reason = verdict.reason
@@ -555,6 +563,7 @@ def antigravity_handle(event: dict, url: str) -> tuple[dict | None, int]:
             "tool_name": tool,
             "steerplane_tool_alias": tool_alias("antigravity", tool, args),
             "steerplane_arguments": extract_arguments(tool, args),
+            "steerplane_content_findings": content_scan.content_findings(args),
             "tool_use_id": call.get("id"),
             "cwd": antigravity_folder(event),
         }
@@ -697,8 +706,14 @@ def gemini_handle(event: dict, url: str) -> tuple[dict | None, int]:
                 "tool_name": tool,
                 "steerplane_tool_alias": tool_alias("gemini-cli", tool),
                 "steerplane_arguments": extract_arguments(tool, event.get("tool_input")),
+                "steerplane_content_findings": content_scan.content_findings(
+                    event.get("tool_input")
+                ),
                 "cwd": event.get("cwd"),
-            }
+                "steerplane_can_ask": False,
+                "steerplane_wait_sec": APPROVAL_WAIT_SEC,
+            },
+            timeout=_TOOL_TIMEOUT_SEC,
         )
         if verdict.decision is None:
             return {}, 0
@@ -828,6 +843,9 @@ def copilot_handle(event: dict, url: str) -> tuple[dict | None, int]:
                 "tool_name": tool,
                 "steerplane_tool_alias": tool,
                 "steerplane_arguments": extract_arguments(tool, event.get("tool_input")),
+                "steerplane_content_findings": content_scan.content_findings(
+                    event.get("tool_input")
+                ),
                 "cwd": event.get("cwd"),
             }
         )
@@ -976,7 +994,7 @@ def config_path(agent: str, scope: str, project_dir: str | os.PathLike = ".") ->
 
 def codex_block(url: str) -> dict:
     events = {
-        "PreToolUse": {"matcher": "*", "timeout": 15, "onFailure": "block"},
+        "PreToolUse": {"matcher": "*", "timeout": _TOOL_TIMEOUT_SEC + 15, "onFailure": "block"},
         "UserPromptSubmit": {"timeout": 15},
         "PostModelRequest": {"timeout": 15},
         "Stop": {"timeout": 15},
@@ -1028,7 +1046,7 @@ def gemini_block(url: str, windows: bool) -> dict:
         return [g]
 
     return {
-        "BeforeTool": group(15000, ".*"),
+        "BeforeTool": group((_TOOL_TIMEOUT_SEC + 15) * 1000, ".*"),
         "BeforeAgent": group(15000),
         "AfterAgent": group(15000),
         "SessionEnd": group(10000),
@@ -1174,6 +1192,84 @@ function toolArguments(tool, args) {
   return [...new Set(found.map((s) => s.slice(0, 500)))].slice(0, 8);
 }
 
+const SCAN_RULES = __SCAN_RULES__;
+const SCAN_CHECKS = {
+  card(v) {
+    const d = v.replace(/[ -]/g, ""); const n = d.length;
+    if (n < 13 || n > 19 || new Set(d).size === 1 || !/^\d+$/.test(d)) return false;
+    const p2 = +d.slice(0, 2), p3 = +d.slice(0, 3), p4 = +d.slice(0, 4), p6 = +d.slice(0, 6);
+    const ok = (d[0] === "4" && [13, 16, 19].includes(n))
+      || (((p2 >= 51 && p2 <= 55) || (p4 >= 2221 && p4 <= 2720)) && n === 16)
+      || ((p2 === 34 || p2 === 37) && n === 15)
+      || (((p3 >= 300 && p3 <= 305) || [36, 38, 39].includes(p2)) && n >= 14)
+      || (p4 >= 3528 && p4 <= 3589 && n >= 16)
+      || ((p4 === 6011 || (p3 >= 644 && p3 <= 649) || p2 === 65 || (p6 >= 622126 && p6 <= 622925)) && n >= 16)
+      || (p2 === 62 && n >= 16)
+      || (([60, 81, 82].includes(p2) || p3 === 508) && n === 16)
+      || [5018, 5020, 5038, 5893, 6304, 6759, 6761, 6762, 6763].includes(p4);
+    if (!ok) return false;
+    let t = 0;
+    for (let i = 0; i < n; i++) { let x = d.charCodeAt(n - 1 - i) - 48; if (i % 2) { x *= 2; if (x > 9) x -= 9; } t += x; }
+    return t % 10 === 0;
+  },
+  aadhaar(v) {
+    const d = v.replace(/[ -]/g, "");
+    if (d.length !== 12 || !"23456789".includes(d[0]) || d === [...d].reverse().join("")) return false;
+    const D = __VERHOEFF_D__, P = __VERHOEFF_P__;
+    let c = 0;
+    for (let i = 0; i < 12; i++) c = D[c][P[i % 8][+d[11 - i]]];
+    return c === 0;
+  },
+  iban(v) {
+    const s = v.replace(/\s/g, "").toUpperCase();
+    if (s.length < 15 || s.length > 34) return false;
+    const moved = s.slice(4) + s.slice(0, 4);
+    let r = 0;
+    for (const ch of moved) { const x = parseInt(ch, 36); r = Number((BigInt(r) * (x > 9 ? 100n : 10n) + BigInt(x)) % 97n); }
+    return r === 1;
+  },
+  random(v) {
+    if (v.length < 16 || v.includes("/")) return false;
+    const counts = {}; for (const ch of v) counts[ch] = (counts[ch] || 0) + 1;
+    let e = 0; for (const k in counts) { const p = counts[k] / v.length; e -= p * Math.log2(p); }
+    return e >= 3.5 && /\d/.test(v) && /[A-Za-z]/.test(v);
+  },
+  ssn(v) {
+    const [a, g, s] = v.split("-");
+    return a !== "000" && a !== "666" && a[0] !== "9" && g !== "00" && s !== "0000";
+  },
+};
+const SCAN_COMPILED = SCAN_RULES.map(([name, src, flags, check, group, hints]) =>
+  [name, new RegExp(src, flags + "g"), check, group, hints]);
+
+// Names of secret and personal-data rules that match what a call writes. Only
+// the names are sent; the text never leaves this machine.
+function contentFindings(args) {
+  let input = args;
+  if (typeof input === "string") { try { input = JSON.parse(input); } catch {} }
+  const texts = []; let budget = 2000000;
+  (function walk(v) {
+    if (budget <= 0 || texts.length >= 2000) return;
+    if (typeof v === "string") { texts.push(v.slice(0, budget)); budget -= v.length; }
+    else if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === "object") Object.values(v).forEach(walk);
+  })(input);
+  const found = new Set();
+  for (const text of texts) {
+    const lower = text.toLowerCase();
+    for (const [name, re, check, group, hints] of SCAN_COMPILED) {
+      if (found.has(name) || (hints.length && !hints.some((h) => lower.includes(h)))) continue;
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(text)) !== null) {
+        if (m[0] === "") { re.lastIndex++; continue; }
+        if (!check || SCAN_CHECKS[check](m[group] || "")) { found.add(name); break; }
+      }
+    }
+  }
+  return [...found];
+}
+
 async function ask(body, timeoutMs = 8000) {
   const key = steerplaneKey();
   if (!key) return { decision: "deny", reason: "SteerPlane: no SteerPlane key. Set STEERPLANE_API_KEY (it starts with sk_sp_) or run the install command again with --save-key." };
@@ -1205,7 +1301,9 @@ OPENCODE_PLUGIN = (
     """// SteerPlane for OpenCode. Written by `steerplane opencode install`; safe to delete.
 // Checks every tool call with the SteerPlane server before it runs and adds each
 // reply's token counts to the session's run. Only tool names, what a tool acts on
-// (commands, paths, URLs), session ids, model names and token counts are sent.
+// (commands, paths, URLs), the names of secret or personal-data rules a call's
+// content matches (never the content), session ids, model names and token counts
+// are sent.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1243,9 +1341,12 @@ export const SteerPlane = async ({ client, directory } = {}) => {
         tool_name: tool,
         steerplane_tool_alias: ALIASES[tool] || "",
         steerplane_arguments: toolArguments(tool, output && output.args),
+        steerplane_content_findings: contentFindings(output && output.args),
         tool_use_id: String(input.callID || ""),
         cwd: typeof directory === "string" ? directory : "",
-      });
+        steerplane_can_ask: false,
+        steerplane_wait_sec: __APPROVAL_WAIT__,
+      }, __TOOL_TIMEOUT_MS__);
       if (answer.decision === "deny" || answer.decision === "ask") {
         const extra = answer.decision === "ask" ? " OpenCode plugins can't ask a person to approve a call, so it was refused." : "";
         throw new Error(String(answer.reason || "SteerPlane: blocked") + extra);
@@ -1311,8 +1412,21 @@ export default {
     const sent = new Set();
     const perCall = new Set();
     const ids = new Map();
+    const folders = new Map();
+    // Tool-call hooks get no working folder; agent-level hooks do. Remember it per
+    // session so folder limits can resolve relative paths.
     function remember(ctx) {
-      if (ctx && ctx.sessionKey && ctx.sessionId) ids.set(String(ctx.sessionKey), String(ctx.sessionId));
+      if (!ctx) return;
+      if (ctx.sessionKey && ctx.sessionId) ids.set(String(ctx.sessionKey), String(ctx.sessionId));
+      if (typeof ctx.workspaceDir === "string" && ctx.workspaceDir) {
+        if (ctx.sessionId) folders.set(String(ctx.sessionId), ctx.workspaceDir);
+        if (ctx.sessionKey) folders.set(String(ctx.sessionKey), ctx.workspaceDir);
+      }
+    }
+    function folderOf(ctx) {
+      if (!ctx) return "";
+      if (typeof ctx.workspaceDir === "string" && ctx.workspaceDir) return ctx.workspaceDir;
+      return folders.get(String(ctx.sessionId || "")) || folders.get(String(ctx.sessionKey || "")) || "";
     }
     function sessionOf(ctx) {
       if (!ctx) return "";
@@ -1347,7 +1461,9 @@ export default {
         tool_name: tool,
         steerplane_tool_alias: ALIASES[tool] || "",
         steerplane_arguments: args,
+        steerplane_content_findings: contentFindings(event.params),
         tool_use_id: String(event.toolCallId || ""),
+        cwd: folderOf(ctx),
       });
       if (answer.decision === "ask") {
         return { requireApproval: {
@@ -1365,6 +1481,9 @@ export default {
     api.on("model_call_started", (event, ctx) => {
       remember(ctx || event);
     });
+    for (const hook of ["before_prompt_build", "llm_input"]) {
+      api.on(hook, (event, ctx) => { remember(ctx); });
+    }
     api.on("before_message_write", (event, ctx) => {
       try {
         const m = event && event.message;
@@ -1380,6 +1499,7 @@ export default {
     });
     api.on("llm_output", async (event, ctx) => {
       // The run's total, used only where no per-reply counts were seen.
+      remember(ctx);
       try {
         const u = event && event.usage;
         const session = String((ctx && ctx.sessionId) || event.sessionId || "");
@@ -1417,6 +1537,11 @@ def render_plugin(agent: str, url: str) -> str:
         .replace("__ALIASES__", json.dumps(TOOL_ALIASES[agent]))
         .replace("__FIELDS__", json.dumps(list(ARGUMENT_FIELDS)))
         .replace("__CREDENTIALS__", json.dumps(str(credentials_path())))
+        .replace("__APPROVAL_WAIT__", str(APPROVAL_WAIT_SEC))
+        .replace("__TOOL_TIMEOUT_MS__", str(_TOOL_TIMEOUT_SEC * 1000))
+        .replace("__SCAN_RULES__", json.dumps(content_scan.js_rules()))
+        .replace("__VERHOEFF_D__", json.dumps(content_scan.VERHOEFF_D))
+        .replace("__VERHOEFF_P__", json.dumps(content_scan.VERHOEFF_P))
     )
 
 

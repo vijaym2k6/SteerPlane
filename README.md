@@ -495,7 +495,7 @@ What each agent supports (each cell tested by running the agent itself, December
 | | Codex 0.174 | Antigravity 1.0.14 | OpenCode 1.19 | OpenClaw 2026.12 | Gemini CLI 0.72 | Copilot CLI 1.0.67 |
 |---|---|---|---|---|---|---|
 | Tool call checked before it runs | yes | yes | yes | yes | yes | yes |
-| Approval pattern | refused, with the reason | asks you | refused, with the reason | asks you (needs an approval channel) | refused, with the reason | asks you |
+| Approval pattern | refused, with the reason (Cloud: waits for an answer) | asks you | refused, with the reason (Cloud: waits for an answer) | asks you (needs an approval channel) | refused, with the reason (Cloud: waits for an answer) | asks you |
 | Server unreachable | call refused | call refused | call refused | call refused | call refused | call refused |
 | Tokens and cost counted | per model call | per model call | per model call | per model call | per model call | per model call |
 | Over the spend limit: next tool call refused | yes | yes | yes | yes | yes | yes |
@@ -508,6 +508,9 @@ Notes, all measured (the token limit, `STEERPLANE_MAX_TOKENS_PER_RUN`, goes thro
 - OpenCode: subagents count toward the session that started them. A short title-generation call OpenCode makes is not reported to plugins, so it isn't counted.
 - OpenClaw: run `steerplane openclaw install --save-key` (or set `plugins.entries.steerplane.config.apiKey`): its plugin reads the key from there, never from environment variables, because OpenClaw's plugin scanner blocks plugins that do. Tested on OpenClaw 2026.12.3; the installer also handles 2026.4's install options. Tokens are counted as each reply is saved, so a limit crossed mid-turn refuses the next tool call. Approval prompts need a surface that can ask (a chat channel or the app); a plain `openclaw agent --local` run refuses instead.
 - Copilot bills in AI credits; SteerPlane counts the tokens and prices the model from its own table.
+- Approvals for Codex, Gemini CLI and OpenCode (1.2.3 or later): these agents can't ask you from a hook, so they say so. SteerPlane Cloud then holds the call for up to 60 seconds while someone answers on its Approvals page; a yes lets it run, a no refuses it and stops the session, and no answer refuses it with a note to run it again. A self-hosted public server refuses the call, with the reason.
+- Secrets in what a call writes (1.2.3 or later): before a write, edit or patch, the hook scans the content on your machine for keys, card numbers and other personal data, and sends only the names of what matched (for example `aws_access_key`), never the content. SteerPlane Cloud's secret guard acts on those names; a self-hosted public server ignores them.
+- Write-folder limits: every agent sends its working folder (OpenClaw from 1.2.3, taken from its agent-level hooks), so relative paths resolve against it.
 - Replit Agent has no hook or plugin API, so it can't be supported this way. Cursor, Windsurf and Kiro are not covered yet.
 
 ---

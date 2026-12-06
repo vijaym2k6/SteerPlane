@@ -135,7 +135,7 @@ const runAgent = guard(async () => { await agent.run(); }, {
 
 ## What's New in v1.2.3
 
-- Version kept in step with the Python SDK, whose 1.2.3 fixes the folder sent by Antigravity and OpenCode hooks and slow `http://localhost` connections on Windows. No change to the TypeScript API (Node already connects to localhost quickly).
+- Version kept in step with the Python SDK, whose 1.2.3 fixes the folder sent by Antigravity and OpenCode hooks and slow `http://localhost` connections on Windows, and adds a local secret scan and approval waits to the coding-agent hooks. No change to the TypeScript API (Node already connects to localhost quickly).
 
 ## What's New in v1.2.2
 

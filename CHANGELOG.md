@@ -7,8 +7,13 @@ All notable changes to SteerPlane are documented here. The project follows
 
 Fixes found by testing 1.2.2 from PyPI against SteerPlane Cloud and a self-hosted server.
 
+### Added
+- **Coding-agent hooks check what a call writes for secrets and personal data, on your machine.** Before a write, edit or patch, the hook scans the content for keys (AWS, GitHub, OpenAI, Anthropic, Stripe, Slack, private keys and others), card numbers and other personal data, and sends only the names of what matched (for example `aws_access_key`), never the content. A server with a secret guard (SteerPlane Cloud) can then refuse the write. Works for Codex, Antigravity, Gemini CLI, Copilot CLI, OpenCode and OpenClaw.
+- **Agents that can't ask a person now wait for one.** Codex, Gemini CLI and OpenCode send that they can't ask. A server that supports it (SteerPlane Cloud) holds the call for up to 60 seconds while someone answers on its Approvals page; with no answer the call is refused and can be run again. The hooks' time limits were raised to match.
+- **OpenClaw sends its workspace folder**, taken from the agent-level hooks, so write-folder limits work with relative paths.
+
 ### Fixed
-- **Antigravity and OpenCode hooks send the working folder** (`cwd`: Antigravity's own `cwd`, else its first workspace; OpenCode's project `directory`). Without it, a write-folder limit refused every Antigravity file write and OpenCode writes sent as full paths, and runs were not named after the project. OpenClaw gives plugins no folder, so its write-folder limits need full paths.
+- **Antigravity and OpenCode hooks send the working folder** (`cwd`: Antigravity's own `cwd`, else its first workspace; OpenCode's project `directory`). Without it, a write-folder limit refused every Antigravity file write and OpenCode writes sent as full paths, and runs were not named after the project.
 - **`http://localhost` on Windows.** The SDK client, the agent hooks, the Claude Code hook and the CLI now connect to the loopback address that answers (127.0.0.1, then ::1, 0.5 s each) instead of waiting about 2 s per refused address. A `@guard` run with no server went from about 4 s to under 0.1 s after the first; a run against a server on 127.0.0.1 from about 6 s to 0.04 s; a Codex hook call to a local server from about 3 s to 1 s. An unreachable API is remembered for 30 s (one warning, no wait per run). Other hosts and https URLs are unchanged.
 
 ## [1.2.2]

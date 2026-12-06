@@ -544,7 +544,7 @@ def test_gemini_install_uses_milliseconds_and_gemini_home(tmp_path, monkeypatch)
     path = ah.install_command_agent("gemini-cli", url="http://h/x", windows=True)
     assert path == tmp_path / ".gemini" / "settings.json"
     hooks = json.loads(path.read_text())["hooks"]
-    assert hooks["BeforeTool"][0]["hooks"][0]["timeout"] == 15000
+    assert hooks["BeforeTool"][0]["hooks"][0]["timeout"] == 90000  # room for an approval wait
     assert hooks["BeforeTool"][0]["hooks"][0]["command"].startswith("& '")
 
 
@@ -627,3 +627,69 @@ def test_openclaw_commands_for_older_versions(tmp_path):
     old = ah.openclaw_commands(tmp_path, accept_capabilities=False)
     assert old[0] == ["plugins", "install", "--link", tmp_path.as_posix()]  # no --force
     assert all(cmd[0] != "config" for cmd in old)
+
+
+def test_agents_that_cannot_ask_say_so_and_wait_long_enough(server):
+    ah.codex_handle(
+        {
+            "hook_event_name": "PreToolUse",
+            "session_id": "s",
+            "tool_name": "Bash",
+            "tool_input": {"command": "git push"},
+        },
+        URL,
+    )
+    assert server.bodies[-1]["steerplane_can_ask"] is False
+    assert server.bodies[-1]["steerplane_wait_sec"] == ah.APPROVAL_WAIT_SEC
+    ah.gemini_handle(
+        {
+            "hook_event_name": "BeforeTool",
+            "session_id": "g",
+            "tool_name": "run_shell_command",
+            "tool_input": {"command": "git push"},
+        },
+        URL,
+    )
+    assert server.bodies[-1]["steerplane_can_ask"] is False
+    ah.antigravity_handle(_agy_tool(), URL)  # Antigravity asks the user itself
+    assert "steerplane_can_ask" not in server.bodies[-1]
+    codex_hook = ah.codex_block("http://h")["PreToolUse"][0]["hooks"][0]
+    assert codex_hook["timeout"] > ah.APPROVAL_WAIT_SEC + 10
+    source = ah.render_plugin("opencode", "http://h")
+    assert "steerplane_can_ask: false" in source and "__" not in source.split("export")[0][-200:]
+    assert f"steerplane_wait_sec: {ah.APPROVAL_WAIT_SEC}" in source
+
+
+def test_openclaw_plugin_sends_the_workspace_folder(tmp_path):
+    # Runs the real plugin in Node with a fake OpenClaw api and fetch stubbed.
+    plugin = tmp_path / "index.mjs"
+    plugin.write_text(ah.render_plugin("openclaw", "http://h/hooks/openclaw"), encoding="utf-8")
+    runner = tmp_path / "run.mjs"
+    runner.write_text(
+        "\n".join(
+            [
+                "const bodies = [];",
+                "globalThis.fetch = async (url, init) => { bodies.push(JSON.parse(init.body));"
+                " return { ok: true, json: async () => ({ decision: null, reason: '' }) }; };",
+                f"const mod = await import({json.dumps(plugin.as_uri())});",
+                "const hooks = {};",
+                "mod.default.register({ pluginConfig: { apiKey: 'sk_sp_test' },"
+                " on: (name, fn) => { hooks[name] = fn; } });",
+                "await hooks.before_prompt_build({}, { sessionId: 's1', sessionKey: 'k1',"
+                " workspaceDir: 'C:/ws' });",
+                "await hooks.before_tool_call({ toolName: 'write', params: { path: 'out/a.md',"
+                " content: 'hello' } }, { sessionId: 's1', toolName: 'write' });",
+                "await hooks.before_tool_call({ toolName: 'write', params: { path: 'b.md' } },"
+                " { sessionKey: 'k1', toolName: 'write' });",
+                "await hooks.before_tool_call({ toolName: 'exec', params: { command: 'ls' } },"
+                " { sessionId: 'other', toolName: 'exec' });",
+                "console.log(JSON.stringify(bodies));",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    out = subprocess.run(["node", str(runner)], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    bodies = json.loads(out.stdout.strip().splitlines()[-1])
+    assert [b["cwd"] for b in bodies] == ["C:/ws", "C:/ws", ""]
+    assert bodies[0]["steerplane_content_findings"] == []
