@@ -40,6 +40,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+from .utils import resolve_localhost
+
 DEFAULT_SERVER = "https://cloud-api.steerplane.com"
 COMMAND_AGENTS = ("codex", "antigravity", "gemini-cli", "copilot")
 PLUGIN_AGENTS = ("opencode", "openclaw")
@@ -247,7 +249,7 @@ def post(body: dict, key: str, url: str, timeout: float = _TIMEOUT_SEC) -> Any:
     """Send one event; returns the server's parsed answer. Raises on any failure,
     including an empty or non-JSON body."""
     request = urllib.request.Request(
-        url,
+        resolve_localhost(url)[0],
         data=json.dumps(body).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
@@ -529,6 +531,17 @@ def antigravity_usage(event: dict, state: dict) -> list[dict]:
     return items
 
 
+def antigravity_folder(event: dict) -> str:
+    """The folder Antigravity is working in: ``cwd``, else its first workspace."""
+    cwd = event.get("cwd")
+    if isinstance(cwd, str) and cwd:
+        return cwd
+    paths = event.get("workspacePaths")
+    if isinstance(paths, list) and paths and isinstance(paths[0], str):
+        return paths[0]
+    return ""
+
+
 def antigravity_handle(event: dict, url: str) -> tuple[dict | None, int]:
     name = event.get("hookEventName")
     session = str(event.get("conversationId") or "")
@@ -543,6 +556,7 @@ def antigravity_handle(event: dict, url: str) -> tuple[dict | None, int]:
             "steerplane_tool_alias": tool_alias("antigravity", tool, args),
             "steerplane_arguments": extract_arguments(tool, args),
             "tool_use_id": call.get("id"),
+            "cwd": antigravity_folder(event),
         }
         verdict = ask_server(body, url)
         if verdict.decision is None:
@@ -1198,7 +1212,7 @@ import path from "node:path";
 """
     + _JS_COMMON
     + r"""
-export const SteerPlane = async ({ client } = {}) => {
+export const SteerPlane = async ({ client, directory } = {}) => {
   const sent = new Set();
   const models = new Map();
   const roots = new Map();
@@ -1230,6 +1244,7 @@ export const SteerPlane = async ({ client } = {}) => {
         steerplane_tool_alias: ALIASES[tool] || "",
         steerplane_arguments: toolArguments(tool, output && output.args),
         tool_use_id: String(input.callID || ""),
+        cwd: typeof directory === "string" ? directory : "",
       });
       if (answer.decision === "deny" || answer.decision === "ask") {
         const extra = answer.decision === "ask" ? " OpenCode plugins can't ask a person to approve a call, so it was refused." : "";

@@ -15,3 +15,27 @@ import sys
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _sdk_client_without_network_probe(monkeypatch):
+    """Tests that drive the real SDK client route its HTTP calls into the app
+    in-process, so nothing listens on its localhost URL. Skip the SDK's
+    loopback probe and its remembered offline state, as sdk/tests does."""
+    try:
+        from steerplane import client as client_module
+        from steerplane import utils
+    except ImportError:  # SDK not installed: nothing to isolate
+        yield
+        return
+    if not hasattr(client_module, "_offline_until"):  # an SDK older than 1.2.3
+        yield
+        return
+    client_module._offline_until.clear()
+    utils._loopback_choice.clear()
+    monkeypatch.setattr(client_module, "resolve_localhost", lambda url: (url, True))
+    yield
+    client_module._offline_until.clear()
+    utils._loopback_choice.clear()

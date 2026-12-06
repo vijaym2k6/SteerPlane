@@ -9,6 +9,8 @@ OpenCode 1.19.5, OpenClaw 2026.12.3).
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import urllib.error
 
 import pytest
@@ -229,6 +231,21 @@ def test_antigravity_decisions(server):
     assert out == {"decision": "deny", "reason": "SteerPlane: no"}
     assert server.bodies[-1]["steerplane_tool_alias"] == "Write"
     assert server.bodies[-1]["steerplane_arguments"] == ["a/.env"]
+
+
+def test_antigravity_sends_its_folder(server):
+    # Payload shape from a real Antigravity run: the folder is in cwd and workspacePaths.
+    event = _agy_tool("write_file", {"Path": r"C:\ws\out\note.txt", "Content": "x"})
+    event["cwd"] = r"C:\ws"
+    ah.antigravity_handle(event, URL)
+    assert server.bodies[-1]["cwd"] == r"C:\ws"
+    assert server.bodies[-1]["steerplane_arguments"] == [r"C:\ws\out\note.txt"]
+    del event["cwd"]
+    event["workspacePaths"] = [r"D:\proj", r"E:\other"]
+    ah.antigravity_handle(event, URL)
+    assert server.bodies[-1]["cwd"] == r"D:\proj"
+    ah.antigravity_handle(_agy_tool(), URL)
+    assert server.bodies[-1]["cwd"] == ""
 
 
 def test_antigravity_usage_reads_new_lines_once(tmp_path, server):
@@ -550,6 +567,36 @@ def test_plugins_render_with_the_url_and_no_placeholders(agent):
 def test_opencode_plugin_counts_step_parts_and_root_sessions():
     source = ah.render_plugin("opencode", "http://h")
     assert '"step-finish"' in source and "rootSession" in source
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
+def test_opencode_plugin_sends_the_project_folder(tmp_path):
+    # Runs the real plugin in Node with fetch stubbed, as OpenCode loads it.
+    plugin = tmp_path / "steerplane.mjs"
+    plugin.write_text(ah.render_plugin("opencode", "http://h/hooks/opencode"), encoding="utf-8")
+    runner = tmp_path / "run.mjs"
+    runner.write_text(
+        "\n".join(
+            [
+                "const bodies = [];",
+                "globalThis.fetch = async (url, init) => { bodies.push(JSON.parse(init.body));"
+                " return { ok: true, json: async () => ({ decision: null, reason: '' }) }; };",
+                "process.env.STEERPLANE_API_KEY = 'sk_sp_test';",
+                f"const mod = await import({json.dumps(plugin.as_uri())});",
+                "const hooks = await mod.SteerPlane({ directory: 'C:/proj' });",
+                "await hooks['tool.execute.before']({ tool: 'write', sessionID: 's1', callID: 'c1' },"
+                " { args: { filePath: 'C:/proj/out/a.md' } });",
+                "console.log(JSON.stringify(bodies[0]));",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    out = subprocess.run(["node", str(runner)], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    body = json.loads(out.stdout.strip().splitlines()[-1])
+    assert body["cwd"] == "C:/proj"
+    assert body["steerplane_tool_alias"] == "Write"
+    assert body["steerplane_arguments"] == ["C:/proj/out/a.md"]
 
 
 def test_openclaw_plugin_has_turn_gate_and_per_reply_usage():

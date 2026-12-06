@@ -133,6 +133,10 @@ const runAgent = guard(async () => { await agent.run(); }, {
 `detectLoops` is accepted by `guard()`, `SteerPlane.run()`, `createRun()` and
 `new RunManager()`.
 
+## What's New in v1.2.3
+
+- Version kept in step with the Python SDK, whose 1.2.3 fixes the folder sent by Antigravity and OpenCode hooks and slow `http://localhost` connections on Windows. No change to the TypeScript API (Node already connects to localhost quickly).
+
 ## What's New in v1.2.2
 
 - Version kept in step with the Python SDK, whose 1.2.2 adds hooks for Codex, Antigravity, OpenCode, OpenClaw, Gemini CLI and Copilot CLI (`steerplane <agent> install`). No change to the TypeScript API.

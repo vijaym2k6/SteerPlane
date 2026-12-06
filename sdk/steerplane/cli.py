@@ -45,6 +45,7 @@ except ImportError:
 import requests
 
 from . import __version__
+from .utils import resolve_localhost
 
 
 def _api_url() -> str:
@@ -64,7 +65,7 @@ def _headers() -> dict:
 
 
 def _get(path: str, params: dict | None = None) -> dict:
-    url = f"{_api_url()}{path}"
+    url = f"{resolve_localhost(_api_url())[0]}{path}"
     try:
         resp = requests.get(url, headers=_headers(), params=params, timeout=10)
         resp.raise_for_status()
@@ -78,7 +79,7 @@ def _get(path: str, params: dict | None = None) -> dict:
 
 
 def _post(path: str, data: dict | None = None) -> dict:
-    url = f"{_api_url()}{path}"
+    url = f"{resolve_localhost(_api_url())[0]}{path}"
     try:
         resp = requests.post(url, headers=_headers(), json=data or {}, timeout=10)
         resp.raise_for_status()
@@ -92,7 +93,7 @@ def _post(path: str, data: dict | None = None) -> dict:
 
 
 def _delete(path: str) -> dict:
-    url = f"{_api_url()}{path}"
+    url = f"{resolve_localhost(_api_url())[0]}{path}"
     try:
         resp = requests.delete(url, headers=_headers(), timeout=10)
         resp.raise_for_status()

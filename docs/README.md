@@ -1,6 +1,6 @@
 # SteerPlane Documentation
 
-Welcome to the SteerPlane v1.2.2 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
+Welcome to the SteerPlane v1.2.3 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
 
 ## Documentation Pages
 
@@ -28,6 +28,11 @@ Welcome to the SteerPlane v1.2.2 documentation. **The safety layer for the AGI e
                                          │   Dashboard   │
                                          └───────────────┘
 ```
+
+## What's New in v1.2.3
+
+- **Antigravity and OpenCode hooks send the working folder.** With a write-folder limit on SteerPlane Cloud, Antigravity was refused every file write (it sends full paths and the folder was unknown), and OpenCode was refused writes it sent as full paths. Both now send their folder, like Codex, Gemini CLI and Copilot CLI.
+- **`http://localhost` is fast on Windows.** `localhost` resolves to IPv6 first, and Windows waits about 2 seconds on each refused address: every `@guard` run waited about 4 s with no server running, and about 2 s per connection to a server on 127.0.0.1 (uvicorn's default), which made every self-hosted coding-agent hook call about 3 s. The SDK, hooks and CLI now use the loopback address that answers, and an unreachable API is skipped for 30 s instead of being waited on by every run.
 
 ## What's New in v1.2.2
 

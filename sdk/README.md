@@ -92,6 +92,11 @@ with sp.run(max_cost_usd=10.0, max_steps=50) as run:
     run.log_step("generate_response", tokens=1240, cost=0.008, latency_ms=320)
 ```
 
+## What's New in v1.2.3
+
+- **Antigravity and OpenCode hooks send the working folder.** With a write-folder limit on SteerPlane Cloud, Antigravity was refused every file write (it sends full paths and the folder was unknown), and OpenCode was refused writes it sent as full paths. Both now send their folder, like Codex, Gemini CLI and Copilot CLI.
+- **`http://localhost` is fast on Windows.** `localhost` resolves to IPv6 first, and Windows waits about 2 seconds on each refused address: every `@guard` run waited about 4 s with no server running, and about 2 s per connection to a server on 127.0.0.1 (uvicorn's default), which made every self-hosted coding-agent hook call about 3 s. The SDK, hooks and CLI now use the loopback address that answers, and an unreachable API is skipped for 30 s instead of being waited on by every run.
+
 ## What's New in v1.2.2
 
 - **Six more coding agents.** `steerplane <agent> install` adds SteerPlane to OpenAI Codex, Google Antigravity, OpenCode, OpenClaw, Gemini CLI and GitHub Copilot CLI (`codex`, `antigravity`, `opencode`, `openclaw`, `gemini-cli`, `copilot`). Tool calls are checked before they run, token usage is counted from each agent's own records, and spend and token limits stop the session. `--save-key` stores the key in `~/.steerplane/credentials.json`. Policies named `coding-agents...` apply to every agent, Claude Code included. Replit Agent has no hook API, so it is not supported.

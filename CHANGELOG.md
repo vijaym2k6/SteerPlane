@@ -3,6 +3,14 @@
 All notable changes to SteerPlane are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.3]
+
+Fixes found by testing 1.2.2 from PyPI against SteerPlane Cloud and a self-hosted server.
+
+### Fixed
+- **Antigravity and OpenCode hooks send the working folder** (`cwd`: Antigravity's own `cwd`, else its first workspace; OpenCode's project `directory`). Without it, a write-folder limit refused every Antigravity file write and OpenCode writes sent as full paths, and runs were not named after the project. OpenClaw gives plugins no folder, so its write-folder limits need full paths.
+- **`http://localhost` on Windows.** The SDK client, the agent hooks, the Claude Code hook and the CLI now connect to the loopback address that answers (127.0.0.1, then ::1, 0.5 s each) instead of waiting about 2 s per refused address. A `@guard` run with no server went from about 4 s to under 0.1 s after the first; a run against a server on 127.0.0.1 from about 6 s to 0.04 s; a Codex hook call to a local server from about 3 s to 1 s. An unreachable API is remembered for 30 s (one warning, no wait per run). Other hosts and https URLs are unchanged.
+
 ## [1.2.2]
 
 Six more coding agents: Codex, Antigravity, OpenCode, OpenClaw, Gemini CLI and GitHub Copilot CLI.
