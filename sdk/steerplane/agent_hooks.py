@@ -13,8 +13,12 @@ Command-hook agents (this module is the hook):
 * ``gemini-cli``   Google Gemini CLI             ~/.gemini/settings.json or .gemini/settings.json
 * ``copilot``      GitHub Copilot CLI            ~/.copilot/hooks/steerplane.json or .github/hooks/
 
-Plugin agents (``install`` writes a small JavaScript plugin that calls the
-server itself): ``opencode`` and ``openclaw``.
+Plugin agents (``install`` writes a small plugin that calls the server itself):
+``opencode`` and ``openclaw`` (JavaScript) and ``hermes`` (Python, Hermes Agent).
+
+Any other tool with Claude-Code-style hooks (a ``PreToolUse`` event with
+``tool_name`` and ``tool_input`` on stdin; Devin, Qwen Code and others read that
+format) can use ``steerplane hook --name <tool>``: see ``generic_hook``.
 
 Only tool names, what a tool acts on (a shell command, file path, URL or search
 pattern), session ids, model names and token counts leave the machine: never
@@ -45,7 +49,7 @@ from .utils import resolve_localhost
 
 DEFAULT_SERVER = "https://cloud-api.steerplane.com"
 COMMAND_AGENTS = ("codex", "antigravity", "gemini-cli", "copilot")
-PLUGIN_AGENTS = ("opencode", "openclaw")
+PLUGIN_AGENTS = ("opencode", "openclaw", "hermes")
 AGENTS = COMMAND_AGENTS + PLUGIN_AGENTS
 _TIMEOUT_SEC = 8
 # Agents whose hooks can't ask the user tell the server so; SteerPlane Cloud then
@@ -122,6 +126,18 @@ TOOL_ALIASES: dict[str, dict[str, str]] = {
         "websearch": "WebSearch",
         "task": "Agent",
         "todowrite": "TodoWrite",
+    },
+    "hermes": {
+        "terminal": "Bash",
+        "execute_code": "Bash",
+        "process": "Bash",
+        "read_file": "Read",
+        "write_file": "Write",
+        "patch": "Edit",
+        "search_files": "Grep",
+        "web_search": "WebSearch",
+        "web_extract": "WebFetch",
+        "delegate_task": "Agent",
     },
     "openclaw": {
         "exec": "Bash",
@@ -1649,15 +1665,410 @@ def install_openclaw(url: str | None = None, run: bool = True, openclaw: str | N
         return folder, openclaw_commands(folder), False
     commands = openclaw_commands(folder, _openclaw_accepts_capabilities(exe))
     for args in commands:
-        subprocess.run([exe, *args], check=True)
+        # Old OpenClaw takes minutes per command; never wait on a prompt.
+        subprocess.run([exe, *args], check=True, stdin=subprocess.DEVNULL)
     return folder, commands, True
 
 
 # ─── python -m steerplane.agent_hooks ────────────────────────────────────
 
 
+# ─── any tool with Claude-Code-style hooks ───────────────────────────────
+
+_GENERIC_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
+_PRE_TOOL_EVENTS = ("PreToolUse", "preToolUse", "pre_tool_use", "BeforeTool", "pre_tool_call")
+_PROMPT_EVENTS = ("UserPromptSubmit", "userPromptSubmitted", "BeforeAgent", "user_prompt_submit")
+_END_EVENTS = ("SessionEnd", "sessionEnd", "session_end", "on_session_end")
+_STOP_EVENTS = ("Stop", "stop", "AfterAgent", "agentStop", "PostToolUse", "postToolUse")
+
+
+def generic_name(name: str | None) -> str:
+    """The name a tool's runs show under, made safe for a URL ('my-agent')."""
+    cleaned = re.sub(r"[^a-z0-9._-]+", "-", (name or "").strip().lower()).strip("-.")[:40]
+    return cleaned if _GENERIC_NAME.fullmatch(cleaned or "") else "agent"
+
+
+def generic_hook(
+    stdin_text: str, name: str, url: str | None = None
+) -> tuple[dict | None, int, str]:
+    """One hook event from any tool that speaks the Claude Code hook format.
+
+    Returns (JSON to print, exit code, message for stderr). A refused tool call
+    is answered three ways at once, so every tool understands it: Claude Code's
+    ``hookSpecificOutput``, the older ``{"decision": "block"}`` and exit code 2
+    with the reason on stderr (Devin, Qwen Code and most others block on 2).
+    Token counts are read from a Claude-format ``transcript_path`` when the
+    tool gives one.
+    """
+    name = generic_name(name)
+    url = url or hook_url(name)
+    try:
+        event = json.loads(stdin_text or "{}")
+    except ValueError:
+        event = None
+    if not isinstance(event, dict):
+        reason = "SteerPlane: the hook got an event it couldn't read."
+        return _generic_block(reason), 2, reason
+    kind = str(event.get("hook_event_name") or event.get("hookEventName") or "")
+    session = str(
+        event.get("session_id") or event.get("sessionId") or event.get("conversation_id") or ""
+    )
+    cwd = event.get("cwd") or event.get("workspace") or os.getenv("CLAUDE_PROJECT_DIR") or ""
+    if not isinstance(cwd, str):
+        cwd = ""
+    items: list[dict] = []
+    state: dict = {}
+    transcript = event.get("transcript_path") or event.get("transcriptPath")
+    if isinstance(transcript, str) and transcript:
+        from . import claude_code
+
+        state = _load_state(name, session or "default")
+        offsets = dict(state.get("offsets") or {})
+        found, offsets[transcript] = claude_code.read_new_usage(
+            Path(transcript).expanduser(), int(offsets.get(transcript) or 0)
+        )
+        items = found
+        state = {**state, "offsets": offsets}
+
+    def send(body: dict, timeout: float = _TIMEOUT_SEC) -> Verdict:
+        if items:
+            body["steerplane_usage"] = items
+        verdict = ask_server(body, url, timeout=timeout)
+        if verdict.reached and state:
+            _save_state(name, session or "default", state)
+        return verdict
+
+    if kind in _PRE_TOOL_EVENTS or (not kind and event.get("tool_name")):
+        tool = str(event.get("tool_name") or event.get("toolName") or "")
+        tool_input = event.get("tool_input")
+        if tool_input is None:
+            tool_input = event.get("toolArgs") or event.get("args")
+        if isinstance(tool_input, str):
+            try:
+                tool_input = json.loads(tool_input)
+            except ValueError:
+                tool_input = {"command": tool_input}
+        verdict = send(
+            {
+                "hook_event_name": "PreToolUse",
+                "session_id": session,
+                "tool_name": tool,
+                "steerplane_tool_alias": _generic_alias(tool),
+                "steerplane_arguments": extract_arguments(tool, tool_input),
+                "steerplane_content_findings": content_scan.content_findings(tool_input),
+                "cwd": cwd,
+                "steerplane_can_ask": True,
+                "steerplane_wait_sec": APPROVAL_WAIT_SEC,
+            },
+            timeout=_TOOL_TIMEOUT_SEC,
+        )
+        if verdict.decision is None:
+            return {}, 0, ""
+        if verdict.decision == "ask":
+            return (
+                {
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "ask",
+                        "permissionDecisionReason": verdict.reason,
+                    }
+                },
+                0,
+                "",
+            )
+        return _generic_block(verdict.reason), 2, verdict.reason
+    if kind in _PROMPT_EVENTS:
+        verdict = send({"hook_event_name": "UserPromptSubmit", "session_id": session})
+        if verdict.decision and not verdict.unreachable:
+            return {"decision": "block", "reason": verdict.reason}, 2, verdict.reason
+        return {}, 0, ""
+    if kind in _END_EVENTS:
+        send({"hook_event_name": "SessionEnd", "session_id": session}, timeout=_SHORT_TIMEOUT_SEC)
+        return {}, 0, ""
+    if kind in _STOP_EVENTS or items:
+        send(
+            {
+                "hook_event_name": "Stop" if kind in ("Stop", "stop") else "PostToolUse",
+                "session_id": session,
+            }
+        )
+    return {}, 0, ""
+
+
+def _generic_block(reason: str) -> dict:
+    return {
+        "decision": "block",
+        "reason": reason,
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        },
+    }
+
+
+_GENERIC_ALIASES = {
+    **{k.lower(): v for k, v in TOOL_ALIASES["gemini-cli"].items()},
+    **{k.lower(): v for k, v in TOOL_ALIASES["opencode"].items()},
+    **{k.lower(): v for k, v in TOOL_ALIASES["openclaw"].items()},
+    **{k.lower(): v for k, v in TOOL_ALIASES["hermes"].items()},
+    "shell": "Bash",
+    "execute_command": "Bash",
+    "run_command": "Bash",
+    "write_to_file": "Write",
+    "replace_in_file": "Edit",
+    "str_replace_editor": "Edit",
+}
+_CLAUDE_TOOLS = (
+    "Bash", "Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "LS", "WebFetch",
+    "WebSearch", "Agent", "Task", "TodoWrite", "NotebookEdit",
+)  # fmt: skip
+
+
+def _generic_alias(tool: str) -> str:
+    if tool in _CLAUDE_TOOLS or tool.startswith("mcp__"):
+        return tool
+    return _GENERIC_ALIASES.get(tool.lower(), "")
+
+
+def generic_command(name: str, url: str | None = None) -> str:
+    """The hook command to give a tool: works without the steerplane CLI's extras."""
+    url = url or hook_url(generic_name(name))
+    return f'"{python_exe()}" -m steerplane.agent_hooks hook any --name {generic_name(name)} --url {url}'
+
+
+# ─── Hermes Agent (a Python plugin) ──────────────────────────────────────
+
+HERMES_PLUGIN = r'''"""SteerPlane for Hermes Agent. Written by `steerplane hermes install`; safe to delete.
+
+Checks every tool call with the SteerPlane server before it runs (refuse it, or
+hand it to Hermes' own approval prompt) and adds each model call's token counts
+to the session's run. Only tool names, what a tool acts on (a command, path,
+URL or pattern), session ids, model names and token counts leave the machine.
+"""
+import importlib.util
+import json
+import os
+import urllib.error
+import urllib.request
+
+URL = __URL__
+CREDENTIALS = __CREDENTIALS__
+ALIASES = __ALIASES__
+FIELDS = __FIELDS__
+WAIT_SEC = __WAIT__
+_HERE = os.path.dirname(os.path.abspath(__file__))
+
+try:
+    _spec = importlib.util.spec_from_file_location(
+        "steerplane_hermes_content_scan", os.path.join(_HERE, "content_scan.py")
+    )
+    _scan = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_scan)
+except Exception:  # the scan is extra; checks still run without it
+    _scan = None
+
+
+def _key():
+    key = os.environ.get("STEERPLANE_API_KEY", "").strip()
+    if key:
+        return key
+    try:
+        with open(CREDENTIALS, encoding="utf-8") as f:
+            return str(json.load(f).get("api_key") or "").strip()
+    except Exception:
+        return ""
+
+
+def _ask(body, timeout=8.0):
+    """The server's answer: {"decision": "deny"|"ask"|None, "reason": ...}."""
+    key = _key()
+    if not key:
+        return {"decision": "deny", "reason": "SteerPlane: no SteerPlane key. Run "
+                "`steerplane hermes install --save-key` or set STEERPLANE_API_KEY.",
+                "unreachable": True}
+    req = urllib.request.Request(
+        URL, data=json.dumps(body).encode("utf-8"), method="POST",
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + key,
+                 "User-Agent": "steerplane-hermes-plugin"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            answer = json.loads(r.read().decode("utf-8", "replace") or "{}")
+    except urllib.error.HTTPError as exc:
+        try:
+            answer = json.loads(exc.read().decode("utf-8", "replace") or "{}")
+        except ValueError:
+            answer = {}
+        if answer.get("decision") not in ("deny", "ask"):
+            return {"decision": "deny", "unreachable": True,
+                    "reason": "SteerPlane: the server answered %s, so this waits." % exc.code}
+    except Exception as exc:
+        return {"decision": "deny", "unreachable": True,
+                "reason": "SteerPlane: couldn't reach %s (%s), so this waits." % (URL, exc)}
+    return answer if isinstance(answer, dict) else {}
+
+
+def _arguments(tool, args):
+    out = []
+    if isinstance(args, dict):
+        for field in FIELDS:
+            value = args.get(field)
+            if isinstance(value, str) and value and value[:500] not in out:
+                out.append(value[:500])
+        if not out and tool.startswith("mcp_"):
+            out.append(json.dumps(args, default=str)[:500])
+    return out[:8]
+
+
+def _session(kwargs):
+    return str(kwargs.get("session_id") or kwargs.get("task_id") or "")
+
+
+def on_pre_tool_call(tool_name="", args=None, **kwargs):
+    tool = str(tool_name or "")
+    body = {
+        "hook_event_name": "PreToolUse",
+        "session_id": _session(kwargs),
+        "tool_name": tool,
+        "steerplane_tool_alias": ALIASES.get(tool, ""),
+        "steerplane_arguments": _arguments(tool, args),
+        "cwd": os.getcwd(),
+        "tool_use_id": str(kwargs.get("tool_call_id") or ""),
+        "steerplane_can_ask": True,
+    }
+    if _scan is not None:
+        try:
+            body["steerplane_content_findings"] = _scan.content_findings(args)
+        except Exception:
+            pass
+    answer = _ask(body, timeout=WAIT_SEC + 15)
+    decision = answer.get("decision")
+    reason = str(answer.get("reason") or "SteerPlane: blocked")
+    if decision == "ask":
+        return {"action": "approve", "message": reason}
+    if decision == "deny":
+        return {"action": "block", "message": reason}
+    return None
+
+
+def on_post_api_request(usage=None, model=None, session_id="", api_request_id="", **kwargs):
+    if not isinstance(usage, dict) or not model:
+        return None
+    item = {
+        "message_id": "hermes:%s" % (api_request_id or kwargs.get("api_call_count") or ""),
+        "model": str(kwargs.get("response_model") or model),
+        "input_tokens": int(usage.get("input_tokens") or 0),
+        "output_tokens": int(usage.get("output_tokens") or 0),
+        "cache_read_input_tokens": int(usage.get("cache_read_tokens") or 0),
+        "cache_creation_input_tokens": int(usage.get("cache_write_tokens") or 0),
+    }
+    _ask({"hook_event_name": "PostToolUse", "session_id": str(session_id or ""),
+          "cwd": os.getcwd(), "steerplane_usage": [item]})
+    return None
+
+
+def on_session_end(session_id="", **kwargs):
+    if session_id:
+        _ask({"hook_event_name": "SessionEnd", "session_id": str(session_id)}, timeout=2.5)
+    return None
+
+
+def register(ctx):
+    ctx.register_hook("pre_tool_call", on_pre_tool_call)
+    ctx.register_hook("post_api_request", on_post_api_request)
+    ctx.register_hook("on_session_finalize", on_session_end)
+'''
+
+
+def hermes_home() -> Path:
+    base = os.getenv("HERMES_HOME", "").strip()
+    return Path(base) if base else Path.home() / ".hermes"
+
+
+def hermes_plugin_dir() -> Path:
+    return hermes_home() / "plugins" / "steerplane"
+
+
+def render_hermes_plugin(url: str) -> str:
+    return (
+        HERMES_PLUGIN.replace("__URL__", json.dumps(url))
+        .replace("__CREDENTIALS__", json.dumps(str(credentials_path())))
+        .replace("__ALIASES__", json.dumps(TOOL_ALIASES["hermes"]))
+        .replace("__FIELDS__", json.dumps(list(ARGUMENT_FIELDS)))
+        .replace("__WAIT__", str(APPROVAL_WAIT_SEC))
+    )
+
+
+def write_hermes_plugin(url: str | None = None) -> Path:
+    folder = hermes_plugin_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "plugin.yaml").write_text(
+        "name: steerplane\n"
+        'version: "1.0.0"\n'
+        'description: "SteerPlane: checks tool calls before they run and counts tokens."\n'
+        "author: SteerPlane\n"
+        "hooks:\n  - pre_tool_call\n  - post_api_request\n  - on_session_finalize\n",
+        encoding="utf-8",
+    )
+    (folder / "__init__.py").write_text(
+        render_hermes_plugin(url or hook_url("hermes")), encoding="utf-8"
+    )
+    shutil.copyfile(Path(content_scan.__file__), folder / "content_scan.py")
+    return folder
+
+
+def install_hermes(url: str | None = None, run: bool = True, hermes: str | None = None):
+    """Write the plugin and, when ``hermes`` is on the PATH, enable it.
+
+    Returns the plugin folder, the command (run or still to run) and whether it ran.
+    """
+    folder = write_hermes_plugin(url)
+    command = ["plugins", "enable", "steerplane"]
+    exe = hermes or shutil.which("hermes")
+    if not (run and exe):
+        return folder, command, False
+    # Hermes asks whether the plugin may replace built-in tools; it doesn't need
+    # to, and a closed stdin answers no instead of waiting for a person.
+    subprocess.run(
+        [exe, *command],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        stdin=subprocess.DEVNULL,
+    )
+    return folder, command, True
+
+
+def uninstall_hermes(hermes: str | None = None) -> Path | None:
+    folder = hermes_plugin_dir()
+    exe = hermes or shutil.which("hermes")
+    if exe:
+        subprocess.run(
+            [exe, "plugins", "disable", "steerplane"],
+            capture_output=True,
+            timeout=180,
+            stdin=subprocess.DEVNULL,
+        )
+    if not folder.exists():
+        return None
+    shutil.rmtree(folder)
+    return folder
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) >= 2 and args[0] == "hook" and args[1] == "any":
+        url = args[args.index("--url") + 1] if "--url" in args[:-1] else None
+        name = args[args.index("--name") + 1] if "--name" in args[:-1] else "agent"
+        out, code, message = generic_hook(sys.stdin.read(), name, url=url)
+        if out:
+            sys.stdout.write(json.dumps(out))
+            sys.stdout.flush()
+        if message and code:
+            sys.stderr.write(message + "\n")
+        return code
     if len(args) >= 2 and args[0] == "hook" and args[1] in COMMAND_AGENTS:
         url = args[args.index("--url") + 1] if "--url" in args[:-1] else None
         out = run_hook(args[1], sys.stdin.read(), url=url)
@@ -1667,7 +2078,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0  # exit codes mean "block" to some agents; the JSON decides instead
     print(
         "usage: python -m steerplane.agent_hooks hook <codex|antigravity|gemini-cli|copilot>"
-        " [--url URL]"
+        " [--url URL]\n       python -m steerplane.agent_hooks hook any --name <tool> [--url URL]"
     )
     return 2
 
