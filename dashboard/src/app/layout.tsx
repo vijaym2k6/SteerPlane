@@ -13,7 +13,8 @@ const text = Wix_Madefor_Text({ subsets: ['latin'], weight: ['400', '500', '600'
 
 export const metadata: Metadata = {
   title: 'SteerPlane: The Safety Layer for the AGI Era',
-  description: 'Runtime guardrails, monitoring, and loop detection for autonomous AI agents.',
+  description:
+    'SteerPlane is runtime guardrails for live AI agents. Run an agent against spend, step and tool-call limits, stop loops, and see every step of every run in one console.',
 };
 
 export default function RootLayout({
