@@ -96,6 +96,8 @@ class SteerPlaneAgentHooks:
         approval_callback: Optional[Any] = None,
         enforcement: str = "kill",
         detect_loops: bool = False,
+        loop_window_size: int = 8,
+        loop_min_repetitions: int = 2,
     ):
         # Build policy engine if any rules provided
         policy = None
@@ -120,6 +122,8 @@ class SteerPlaneAgentHooks:
             policy=policy,
             enforcement=enforcement,
             detect_loops=detect_loops,
+            loop_window_size=loop_window_size,
+            loop_min_repetitions=loop_min_repetitions,
         )
         self._model = model
         self._started = False

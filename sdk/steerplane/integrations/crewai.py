@@ -94,6 +94,8 @@ class SteerPlaneCrewMonitor:
         approval_callback: Optional[Any] = None,
         enforcement: str = "kill",
         detect_loops: bool = False,
+        loop_window_size: int = 8,
+        loop_min_repetitions: int = 2,
     ):
         policy = None
         if allowed_actions or denied_actions or rate_limits or require_approval:
@@ -117,6 +119,8 @@ class SteerPlaneCrewMonitor:
             policy=policy,
             enforcement=enforcement,
             detect_loops=detect_loops,
+            loop_window_size=loop_window_size,
+            loop_min_repetitions=loop_min_repetitions,
         )
         self._model = model
         self._started = False

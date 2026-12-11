@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "steerplane"
-version = "1.2.4"
+version = "1.2.5"
 description = "Runtime guardrails for AI agents: hard spend limits per run, step and time limits, loop detection, tool allow/deny rules, human approval and a kill switch. Works with OpenAI, Anthropic, LangChain, CrewAI and Claude Code."
 readme = "README.md"
 license = "MIT"

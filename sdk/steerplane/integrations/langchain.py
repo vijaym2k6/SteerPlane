@@ -102,6 +102,7 @@ class SteerPlaneCallbackHandler(BaseCallbackHandler):
         api_key: Optional[str] = None,
         log_to_console: bool = True,
         loop_window_size: int = 8,
+        loop_min_repetitions: int = 2,
         enforce: bool = True,
         # Policy engine options
         allowed_actions: Optional[list[str]] = None,
@@ -148,6 +149,7 @@ class SteerPlaneCallbackHandler(BaseCallbackHandler):
             max_steps=max_steps,
             max_runtime_sec=max_runtime_sec,
             loop_window_size=loop_window_size,
+            loop_min_repetitions=loop_min_repetitions,
             model=model,
             api_url=api_url,
             api_key=api_key,

@@ -138,22 +138,60 @@ export const MODEL_PRICING: Record<string, ModelRates> = {
 
 const PER_MILLION = 1_000_000;
 
+const REGION = /^(?:us|eu|apac|ap|au|ca|jp|global|us-gov)\./;
+const VENDOR = /^(?:anthropic|meta|mistral|amazon|cohere|ai21|google|openai|deepseek|qwen|writer)\./;
+
+/** Spelling-insensitive form for matching: dots read as dashes, `llama3` as `llama-3`. */
+function canonical(name: string): string {
+  return name.replace(/\./g, "-").replace(/^llama(\d)/, "llama-$1");
+}
+
+const warned = new Set<string>();
+
 /**
- * Resolve a model name to its pricing key by longest matching prefix.
- * A routed name such as `openai/gpt-4o-mini` is priced by its last segment.
+ * Resolve a model id to its pricing key (the longest key it starts with).
+ * Handles routed ids (`openai/gpt-4o-mini`), Vertex ids
+ * (`publishers/google/models/gemini-1.5-pro`, `claude-3-5-sonnet@20240620`),
+ * Bedrock ids (`us.anthropic.claude-3-5-sonnet-20240620-v1:0`,
+ * `meta.llama3-70b-instruct-v1:0`) and dot/dash spellings of versions.
+ * A model with no price is reported once (console.warn) and priced at `default`.
+ * Same rules as the Python SDK and the gateway.
  */
 export function normalizeModelName(model: string): string {
   const normalized = (model ?? "").toLowerCase().trim();
-  const keys = Object.keys(MODEL_PRICING)
-    .filter((k) => k !== "default")
-    .sort((a, b) => b.length - a.length);
-  const lastSegment = normalized.slice(normalized.lastIndexOf("/") + 1);
-  for (const name of [normalized, lastSegment]) {
-    for (const key of keys) {
-      if (name.startsWith(key)) return key;
+  const last = normalized.slice(normalized.lastIndexOf("/") + 1);
+  const bare = last.replace(REGION, "").replace(VENDOR, "");
+  let best = "";
+  for (const name of [normalized, last, bare]) {
+    const canon = canonical(name);
+    for (const key of Object.keys(MODEL_PRICING)) {
+      if (key === "default" || key.length <= best.length) continue;
+      if (name.startsWith(key) || canon.startsWith(canonical(key))) best = key;
     }
   }
-  return normalized;
+  if (!best && normalized && !warned.has(normalized)) {
+    warned.add(normalized);
+    const d = MODEL_PRICING["default"];
+    console.warn(
+      "SteerPlane has no built-in price for model \"" + normalized + "\", so its cost is estimated at $" +
+        d.input + " input / $" + d.output + " output per 1M tokens. Set the real price with " +
+        "setModelPrice(\"" + normalized + "\", inputPerMillion, outputPerMillion).",
+    );
+  }
+  return best || normalized;
+}
+
+/**
+ * Price a model SteerPlane doesn't know (or override a built-in price), in USD
+ * per 1M tokens. Applies to every call in this process, including calls `guard()`
+ * picks up automatically. The id matches as a prefix, like the built-in table.
+ */
+export function setModelPrice(model: string, inputPerMillion: number, outputPerMillion: number): void {
+  const key = (model ?? "").toLowerCase().trim();
+  if (!key || key === "default") throw new Error("model must be a model id");
+  if (!(inputPerMillion >= 0) || !(outputPerMillion >= 0)) throw new Error("prices must not be negative");
+  MODEL_PRICING[key] = { input: inputPerMillion, output: outputPerMillion };
+  warned.delete(key);
 }
 
 /** Per-token input/output price for a model (falls back to `default`). */

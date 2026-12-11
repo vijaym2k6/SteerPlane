@@ -20,6 +20,7 @@ Example .steerplane.yml:
       max_runtime_sec: 1800
       enforcement: alert
       loop_window_size: 10
+      loop_min_repetitions: 2
       detect_loops: true
     policy:
       denied_actions:
@@ -127,6 +128,7 @@ def load_config_file(force_reload: bool = False) -> dict[str, Any]:
         "max_runtime_sec": _default(defaults, raw, "max_runtime_sec"),
         "enforcement": _default(defaults, raw, "enforcement"),
         "loop_window_size": _default(defaults, raw, "loop_window_size"),
+        "loop_min_repetitions": _default(defaults, raw, "loop_min_repetitions"),
         "detect_loops": _default(defaults, raw, "detect_loops"),
         "auto_instrument": _default(defaults, raw, "auto_instrument"),
         "kill_check_interval_sec": _default(defaults, raw, "kill_check_interval_sec"),

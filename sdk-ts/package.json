@@ -1,6 +1,6 @@
 {
   "name": "steerplane",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "description": "Runtime guardrails for AI agents: hard spend limits per run, step and time limits, loop detection, tool allow/deny rules, human approval and a kill switch. Works with OpenAI, Anthropic, LangChain, CrewAI and Claude Code.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -21,7 +21,7 @@
     "clean": "rimraf dist",
     "prepublishOnly": "npm run build",
     "typecheck": "tsc --noEmit",
-    "test": "tsc && node --test tests/auto-instrument.test.mjs"
+    "test": "tsc && node --test tests/auto-instrument.test.mjs tests/pricing-and-loops.test.mjs"
   },
   "peerDependencies": {
     "openai": ">=4.0.0",

@@ -16,6 +16,7 @@ export interface GuardOptions {
   maxRuntimeSec?: number;
   model?: string;
   loopWindowSize?: number;
+  loopMinRepetitions?: number;
   logToConsole?: boolean;
   apiUrl?: string;
   apiKey?: string;
@@ -52,6 +53,7 @@ export function guard<TArgs extends unknown[], TResult>(
       maxSteps: opts.maxSteps,
       maxRuntimeSec: opts.maxRuntimeSec,
       loopWindowSize: opts.loopWindowSize,
+      loopMinRepetitions: opts.loopMinRepetitions,
       model: opts.model,
       apiUrl: opts.apiUrl,
       apiKey: opts.apiKey,
@@ -102,6 +104,7 @@ export interface RunOptions {
   maxSteps?: number;
   maxRuntimeSec?: number;
   loopWindowSize?: number;
+  loopMinRepetitions?: number;
   logToConsole?: boolean;
   policy?: PolicyEngineOptions;
   enforcement?: "kill" | "alert";
@@ -156,6 +159,7 @@ export class SteerPlane {
       maxSteps: opts.maxSteps,
       maxRuntimeSec: opts.maxRuntimeSec,
       loopWindowSize: opts.loopWindowSize,
+      loopMinRepetitions: opts.loopMinRepetitions,
       model: this.model,
       apiUrl: this.apiUrl,
       apiKey: this.apiKey,

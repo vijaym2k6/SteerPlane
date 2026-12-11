@@ -76,6 +76,7 @@ class RunManager:
         max_steps: int = 200,
         max_runtime_sec: int = 3600,
         loop_window_size: int = 8,
+        loop_min_repetitions: int = 2,
         model: str = "default",
         api_url: str | None = None,
         api_key: str | None = None,
@@ -108,7 +109,9 @@ class RunManager:
         # Initialize subsystems
         self.client = SteerPlaneClient(api_url=api_url, api_key=api_key)
         self.telemetry = TelemetryCollector(self.run_id)
-        self.loop_detector = LoopDetector(window_size=loop_window_size)
+        self.loop_detector = LoopDetector(
+            window_size=loop_window_size, min_repetitions=max(2, int(loop_min_repetitions))
+        )
         # When False, repeated action patterns never terminate the run. Cost,
         # step, runtime and policy limits still apply.
         self.detect_loops = bool(detect_loops)

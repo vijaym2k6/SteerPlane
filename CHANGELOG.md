@@ -3,6 +3,56 @@
 All notable changes to SteerPlane are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.5]
+
+Prices for cloud model ids, a way to price any model, a loop threshold setting, and docs that say
+exactly what each part checks.
+
+### Added
+- **`set_model_price(model, input_per_million, output_per_million)`** (Python) and
+  **`setModelPrice`** (TypeScript): price a model the built-in table doesn't have, or override a
+  price. Applies to calls `@guard` counts by itself. The gateway reads `STEERPLANE_MODEL_PRICES`
+  (JSON, USD per 1M tokens); a malformed value stops start-up with a clear error.
+- **`loop_min_repetitions`** (TypeScript `loopMinRepetitions`) in `@guard`, `SteerPlane.run()`,
+  `.steerplane.yml` and the LangChain, OpenAI Agents SDK, CrewAI and AutoGen integrations. The
+  CrewAI, AutoGen and OpenAI Agents integrations also take `loop_window_size`.
+- **SECURITY.md:** how to report a vulnerability, supported versions, and what data the SDKs,
+  gateway and hooks send.
+
+### Fixed
+- **Bedrock, Vertex and router model ids were priced at the default estimate.** Region and vendor
+  prefixes (`us.anthropic.`, `meta.`), `-v1:0` and `@date` suffixes, `llama3` / `llama-3` and
+  dot/dash version spellings now resolve in the Python SDK, TypeScript SDK and gateway alike.
+- **Unpriced models were silent.** Each one is now logged once with the fix.
+
+### Docs
+- Exact loop rules with examples; which limits several agents share (per key and per session);
+  where `@guard`, the integrations and the gateway stop, with what to use there; what the open
+  source version and SteerPlane Cloud each cover; `steerplane install`, `run`, `hook` and Hermes.
+
+## [1.2.4]
+
+The gateway checks tool calls against your policies, streamed replies stop at the cost limit,
+and a kill reaches a live run within about two seconds.
+
+### Added
+- **Gateway action rules on tool calls.** Tool names in model replies are checked against the
+  active saved policies (deny, allow, rate limits, approval) on the OpenAI route (OpenAI and Claude
+  models) and the Anthropic Messages route, streamed or not. A refused tool call is never
+  delivered: HTTP 403 (429 for a rate limit), or an error event that ends the stream.
+- **Streamed replies stop at the cost limit** inside `@guard` / `guard()`.
+- **`kill_check_interval_sec`** (default 2) and **`on_kill`**: `steerplane runs kill` cuts a live
+  stream and refuses the next call within about two seconds.
+- **`@steerplane.tool`** (TypeScript `tool()`): a tool your code runs is checked before its body
+  runs; a tool the model asked for is counted once.
+- **Wider automatic coverage (Python):** Anthropic `messages.stream()`, `google-genai`, LiteLLM,
+  MCP `ClientSession.call_tool`, and threads started inside the run.
+
+### Fixed
+- The gateway's repeated-prompt check looks back from the newest prompt, so a loop that starts
+  partway through a session is caught.
+- A run ended from a worker thread no longer stays active in the code that started it.
+
 ## [1.2.3]
 
 Fixes found by testing 1.2.2 from PyPI against SteerPlane Cloud and a self-hosted server.

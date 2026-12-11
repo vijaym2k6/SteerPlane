@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
+import re
 import secrets
 import time
 from dataclasses import dataclass
@@ -40,6 +43,33 @@ def format_usd_limit(limit: float) -> str:
 _PRICING_PATH = Path(__file__).with_name("model_pricing.json")
 MODEL_PRICING: dict[str, dict[str, float]] = json.loads(_PRICING_PATH.read_text("utf-8"))
 
+logger = logging.getLogger(__name__)
+
+
+def _load_custom_prices(raw: str) -> dict[str, dict[str, float]]:
+    """Extra or overriding prices from ``STEERPLANE_MODEL_PRICES``: JSON such as
+    ``{"acme-llm": {"input": 0.5, "output": 1.5}}``, USD per 1M tokens."""
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+        out = {}
+        for model, price in data.items():
+            key = str(model).lower().strip()
+            inp, outp = float(price["input"]), float(price["output"])
+            if not key or key == "default" or inp < 0 or outp < 0:
+                raise ValueError(model)
+            out[key] = {"input": inp, "output": outp}
+        return out
+    except Exception as exc:  # a bad setting must be visible, not silently ignored
+        raise RuntimeError(
+            "STEERPLANE_MODEL_PRICES must be JSON like "
+            '{"model-id": {"input": 0.5, "output": 1.5}} (USD per 1M tokens)'
+        ) from exc
+
+
+MODEL_PRICING.update(_load_custom_prices(os.getenv("STEERPLANE_MODEL_PRICES", "")))
+
 _SESSION_ID_ALLOWED = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_:.")
 
 
@@ -60,22 +90,58 @@ def cost_for_usage(model: str, usage: TokenUsage) -> float:
     return usage_cost(MODEL_PRICING, model, usage)
 
 
-def normalize_model_name(model: str) -> str:
-    """Normalize model names for pricing lookup."""
-    normalized = model.lower().strip()
-    prefixes = sorted(MODEL_PRICING, key=len, reverse=True)
-    # A routed name such as "openai/gpt-4o-mini" is priced by its last segment.
-    # Routers also write version dots where the table uses dashes
-    # ("anthropic/claude-opus-4.8" is "claude-opus-4-8"), so that spelling is
-    # tried too, and the longest (most specific) match wins.
+_REGION = re.compile(r"^(?:us|eu|apac|ap|au|ca|jp|global|us-gov)\.")
+_VENDOR = re.compile(
+    r"^(?:anthropic|meta|mistral|amazon|cohere|ai21|google|openai|deepseek|qwen|writer)\."
+)
+
+
+def _canonical(name: str) -> str:
+    """Spelling-insensitive form used for matching: dots read as dashes, and
+    ``llama3`` as ``llama-3`` (Bedrock writes ``meta.llama3-70b-instruct-v1:0``)."""
+    name = name.replace(".", "-")
+    return re.sub(r"^llama(\d)", r"llama-\1", name)
+
+
+def _candidates(normalized: str) -> list[str]:
+    """Names to try for one model id: the full id, its last path segment
+    (routers: ``openai/gpt-4o-mini``; Vertex: ``publishers/google/models/gemini-1.5-pro``)
+    and that segment without a Bedrock region and vendor prefix
+    (``us.anthropic.claude-3-5-sonnet-20240620-v1:0``)."""
     last = normalized.rsplit("/", 1)[-1]
+    bare = _VENDOR.sub("", _REGION.sub("", last))
+    return [normalized, last, bare]
+
+
+def _match(pricing: dict, model: str) -> str:
+    """Longest pricing key that the model id starts with, or ''."""
+    normalized = (model or "").lower().strip()
     best = ""
-    for name in (normalized, last, last.replace(".", "-")):
-        for prefix in prefixes:
-            if prefix != "default" and name.startswith(prefix):
-                if len(prefix) > len(best):
-                    best = prefix
-                break
+    for name in _candidates(normalized):
+        canon = _canonical(name)
+        for key in pricing:
+            if key == "default" or len(key) <= len(best):
+                continue
+            if name.startswith(key) or canon.startswith(_canonical(key)):
+                best = key
+    return best
+
+
+_unpriced_logged: set[str] = set()
+
+
+def normalize_model_name(model: str) -> str:
+    """Resolve a model id to its pricing key (same rules as the SDK's
+    ``steerplane.pricing.normalize_model_name``). Unpriced models are logged once."""
+    normalized = (model or "").lower().strip()
+    best = _match(MODEL_PRICING, normalized)
+    if not best and normalized and normalized not in _unpriced_logged:
+        _unpriced_logged.add(normalized)
+        logger.warning(
+            "No built-in price for model %r; priced at the default rate. "
+            "Set STEERPLANE_MODEL_PRICES to price it.",
+            normalized,
+        )
     return best or normalized
 
 

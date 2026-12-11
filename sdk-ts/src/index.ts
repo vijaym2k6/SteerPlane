@@ -28,7 +28,7 @@
  * @packageDocumentation
  */
 
-export const VERSION = "1.2.4";
+export const VERSION = "1.2.5";
 
 // Main APIs
 export { guard, SteerPlane, getActiveRun } from "./guard.js";
@@ -63,6 +63,7 @@ export {
 export {
   MODEL_PRICING,
   normalizeModelName,
+  setModelPrice,
   pricePerToken,
   anthropicTokens,
   anthropicUsageCost,

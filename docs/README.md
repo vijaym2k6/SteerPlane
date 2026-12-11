@@ -1,6 +1,6 @@
 # SteerPlane Documentation
 
-Welcome to the SteerPlane v1.2.4 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
+Welcome to the SteerPlane v1.2.5 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
 
 ## Documentation Pages
 
@@ -28,6 +28,14 @@ Welcome to the SteerPlane v1.2.4 documentation. **The safety layer for the AGI e
                                          │   Dashboard   │
                                          └───────────────┘
 ```
+
+## What's New in v1.2.5
+
+- **Model ids from Bedrock, Vertex and routers are priced.** `us.anthropic.claude-3-5-sonnet-20240620-v1:0`, `meta.llama3-70b-instruct-v1:0`, `claude-3-5-sonnet@20240620` and `publishers/google/models/gemini-1.5-pro` now get their real price instead of the default estimate (Python SDK, TypeScript SDK and gateway).
+- **Price any model yourself.** `steerplane.set_model_price("acme-llm", input_per_million=0.5, output_per_million=1.5)` (TypeScript: `setModelPrice`) prices a model the table doesn't have, including calls `@guard` counts by itself. The gateway reads `STEERPLANE_MODEL_PRICES`.
+- **Unpriced models are reported.** A model with no price is logged once, with the line to fix it, instead of being priced at the default without a word.
+- **`loop_min_repetitions`** (TypeScript: `loopMinRepetitions`), in `@guard`, `.steerplane.yml` and all four framework integrations: how many back-to-back repeats count as a loop. Raise it to let a run call one tool over a long list. The integrations also take `loop_window_size` now.
+- **Docs:** the exact loop rules, which limits several agents share, where each part stops and what to use there, what the open-source version and SteerPlane Cloud each cover, `steerplane install` / `run` / `hook`, and a [SECURITY.md](../SECURITY.md) that lists what data goes where.
 
 ## What's New in v1.2.4
 

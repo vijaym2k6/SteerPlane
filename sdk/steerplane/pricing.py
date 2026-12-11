@@ -27,6 +27,8 @@ your own per-step cost.
 from __future__ import annotations
 
 import json
+import logging
+import re
 from functools import lru_cache
 from importlib import resources
 
@@ -46,25 +48,94 @@ def load_pricing() -> dict[str, dict[str, float]]:
 MODEL_PRICING: dict[str, dict[str, float]] = load_pricing()
 
 
-def normalize_model_name(model: str) -> str:
-    """Resolve a model name to its pricing key by longest matching prefix.
+_REGION = re.compile(r"^(?:us|eu|apac|ap|au|ca|jp|global|us-gov)\.")
+_VENDOR = re.compile(
+    r"^(?:anthropic|meta|mistral|amazon|cohere|ai21|google|openai|deepseek|qwen|writer)\."
+)
 
-    A routed name such as ``openai/gpt-4o-mini`` is priced by its last segment.
+
+def _canonical(name: str) -> str:
+    """Spelling-insensitive form used for matching: dots read as dashes, and
+    ``llama3`` as ``llama-3`` (Bedrock writes ``meta.llama3-70b-instruct-v1:0``)."""
+    name = name.replace(".", "-")
+    return re.sub(r"^llama(\d)", r"llama-\1", name)
+
+
+def _candidates(normalized: str) -> list[str]:
+    """Names to try for one model id: the full id, its last path segment
+    (routers: ``openai/gpt-4o-mini``; Vertex: ``publishers/google/models/gemini-1.5-pro``)
+    and that segment without a Bedrock region and vendor prefix
+    (``us.anthropic.claude-3-5-sonnet-20240620-v1:0``)."""
+    last = normalized.rsplit("/", 1)[-1]
+    bare = _VENDOR.sub("", _REGION.sub("", last))
+    return [normalized, last, bare]
+
+
+def _match(pricing: dict, model: str) -> str:
+    """Longest pricing key that the model id starts with, or ''."""
+    normalized = (model or "").lower().strip()
+    best = ""
+    for name in _candidates(normalized):
+        canon = _canonical(name)
+        for key in pricing:
+            if key == "default" or len(key) <= len(best):
+                continue
+            if name.startswith(key) or canon.startswith(_canonical(key)):
+                best = key
+    return best
+
+
+_logger = logging.getLogger("steerplane")
+_warned: set[str] = set()
+
+
+def _warn_unpriced(model: str) -> None:
+    if model in _warned:
+        return
+    _warned.add(model)
+    d = MODEL_PRICING["default"]
+    _logger.warning(
+        "SteerPlane has no built-in price for model %r, so its cost is estimated at "
+        "$%s input / $%s output per 1M tokens. Set the real price with "
+        "steerplane.set_model_price(%r, input_per_million=..., output_per_million=...).",
+        model,
+        d["input"],
+        d["output"],
+        model,
+    )
+
+
+def normalize_model_name(model: str) -> str:
+    """Resolve a model id to its pricing key (the longest key it starts with).
+
+    Handles routed ids (``openai/gpt-4o-mini``), Vertex ids
+    (``publishers/google/models/gemini-1.5-pro``, ``claude-3-5-sonnet@20240620``),
+    Bedrock ids (``us.anthropic.claude-3-5-sonnet-20240620-v1:0``,
+    ``meta.llama3-70b-instruct-v1:0``) and dot/dash spellings of versions.
+    A model with no price is logged once and priced at ``default``.
     """
     normalized = (model or "").lower().strip()
-    prefixes = sorted(MODEL_PRICING, key=len, reverse=True)
-    # Routers also write version dots where the table uses dashes
-    # ("anthropic/claude-opus-4.8" is "claude-opus-4-8"), so that spelling is
-    # tried too, and the longest (most specific) match wins.
-    last = normalized.rsplit("/", 1)[-1]
-    best = ""
-    for name in (normalized, last, last.replace(".", "-")):
-        for prefix in prefixes:
-            if prefix != "default" and name.startswith(prefix):
-                if len(prefix) > len(best):
-                    best = prefix
-                break
+    best = _match(MODEL_PRICING, normalized)
+    if not best and normalized:
+        _warn_unpriced(normalized)
     return best or normalized
+
+
+def set_model_price(model: str, input_per_million: float, output_per_million: float) -> None:
+    """Price a model SteerPlane doesn't know (or override a built-in price).
+
+    USD per 1M tokens. Applies to every call in this process, including calls
+    ``@guard`` picks up automatically. The id matches as a prefix, like the
+    built-in table: ``set_model_price("acme-llm", 0.5, 1.5)`` also prices
+    ``acme-llm-2025-01``.
+    """
+    key = (model or "").lower().strip()
+    if not key or key == "default":
+        raise ValueError("model must be a model id")
+    if input_per_million < 0 or output_per_million < 0:
+        raise ValueError("prices must not be negative")
+    MODEL_PRICING[key] = {"input": float(input_per_million), "output": float(output_per_million)}
+    _warned.discard(key)
 
 
 def price_per_token(model: str) -> dict[str, float]:
@@ -99,4 +170,5 @@ __all__ = [
     "load_pricing",
     "normalize_model_name",
     "price_per_token",
+    "set_model_price",
 ]

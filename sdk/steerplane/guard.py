@@ -39,6 +39,7 @@ def guard(
     agent_name: str | None = None,
     model: str | None = None,
     loop_window_size: int | None = None,
+    loop_min_repetitions: int | None = None,
     log_to_console: bool = True,
     api_url: str | None = None,
     api_key: str | None = None,
@@ -80,7 +81,11 @@ def guard(
         max_runtime_sec: Maximum runtime in seconds.
         agent_name: Name of the agent (defaults to function name).
         model: Default model for cost calculation.
-        loop_window_size: Window size for loop detection.
+        loop_window_size: How many of the latest actions the loop check looks at (default 8).
+            Nothing is checked until this many actions are recorded.
+        loop_min_repetitions: How many back-to-back repeats of a pattern of 2 or more
+            actions count as a loop (default 2). One action repeated on its own needs
+            at least 3 repeats, or this number if it is higher.
         log_to_console: Whether to print step logs to console.
         api_url: SteerPlane API URL (overrides config).
         api_key: API key (overrides config).
@@ -134,6 +139,7 @@ def guard(
             _runtime = get_with_fallback(max_runtime_sec, "max_runtime_sec", 3600)
             _model = get_with_fallback(model, "model", "default")
             _window = get_with_fallback(loop_window_size, "loop_window_size", 8)
+            _min_reps = get_with_fallback(loop_min_repetitions, "loop_min_repetitions", 2)
             _detect_loops = get_with_fallback(detect_loops, "detect_loops", True)
             _loops_set_explicitly = get_with_fallback(detect_loops, "detect_loops", None)
             _auto_on = bool(get_with_fallback(auto_instrument, "auto_instrument", True))
@@ -169,6 +175,7 @@ def guard(
                 max_steps=_steps,
                 max_runtime_sec=_runtime,
                 loop_window_size=_window,
+                loop_min_repetitions=_min_reps,
                 model=_model,
                 api_url=_api_url,
                 api_key=_api_key,
@@ -277,6 +284,7 @@ class SteerPlane:
         max_steps: int = 200,
         max_runtime_sec: int = 3600,
         loop_window_size: int = 8,
+        loop_min_repetitions: int = 2,
         log_to_console: bool = True,
         allowed_actions: list[str] | None = None,
         denied_actions: list[str] | None = None,
@@ -323,6 +331,7 @@ class SteerPlane:
             max_steps=max_steps,
             max_runtime_sec=max_runtime_sec,
             loop_window_size=loop_window_size,
+            loop_min_repetitions=loop_min_repetitions,
             model=self.model,
             api_url=self.api_url,
             api_key=self.api_key,

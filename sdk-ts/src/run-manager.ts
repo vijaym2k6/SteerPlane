@@ -55,6 +55,8 @@ export interface RunManagerOptions {
   maxSteps?: number;
   maxRuntimeSec?: number;
   loopWindowSize?: number;
+  /** Back-to-back repeats of a pattern of 2+ actions that count as a loop (default 2). */
+  loopMinRepetitions?: number;
   model?: string;
   apiUrl?: string;
   apiKey?: string;
@@ -142,7 +144,10 @@ export class RunManager {
     this.onKill = opts.onKill;
 
     this.client = new SteerPlaneClient(opts.apiUrl, opts.apiKey);
-    this.loopDetector = new LoopDetector(opts.loopWindowSize ?? 8);
+    this.loopDetector = new LoopDetector(
+      opts.loopWindowSize ?? 8,
+      Math.max(2, Math.trunc(opts.loopMinRepetitions ?? 2)),
+    );
     this.costTracker = new CostTracker(opts.maxCostUsd ?? 50.0, opts.model ?? "default");
     this.policyEngine = new PolicyEngine(opts.policy);
     this.approvalCallback = opts.policy?.approvalCallback;

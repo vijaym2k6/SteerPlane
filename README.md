@@ -87,12 +87,15 @@ A tool the model asked for was already checked when the reply arrived, so runnin
 
 **Threads** started inside the run (`threading.Thread`, `ThreadPoolExecutor`, `run_in_executor`) carry the run, so calls made in them are checked too.
 
-What it does **not** cover, so report these yourself or use the gateway:
+**Where `@guard` stops, and what to use there.** `@guard` checks only what passes through the clients above. For anything else, use the fix in the same row:
 
-- tools your code runs without a model asking, MCP or `@steerplane.tool`
-- other HTTP clients and providers (raw `requests`, Bedrock SDKs), and processes started from the run
-- `with_streaming_response`
-- exact cost of OpenAI streams, unless you pass `stream_options={"include_usage": True}` (without it, the stream is estimated from its length)
+| Not seen by `@guard` | What to use |
+|---|---|
+| A tool your code runs on its own (no model asked for it, not an MCP call) | Mark the function with `@steerplane.tool`, or call `run.check_before_step(name)` before it |
+| Other HTTP clients and providers (raw `requests`, `boto3` for Bedrock, other vendor SDKs) | Send those calls through the [gateway](#gateway-proxy), or report each one with `run.log_step(name, cost=...)` |
+| Programs started from the run (`subprocess`, another CLI) | Start them with `steerplane run -- <command>`: their OpenAI and Anthropic calls go through the gateway, as a session of their own |
+| openai's `with_streaming_response` | Use `stream=True` or the `.stream()` helper, which are checked |
+| The exact cost of an OpenAI stream sent without usage | Pass `stream_options={"include_usage": True}`. Without it, the stream's cost is estimated from the length of the reply |
 
 Turn it off with `@guard(auto_instrument=False)`, for example if you already log model calls yourself or use a framework integration (otherwise each call is counted twice).
 
@@ -137,8 +140,8 @@ Cost is counted from the tokens or cost you pass to `log_step`.
 
 | | Feature | What It Does |
 |---|---------|-------------|
-| 🔄 | **Loop Detection** | Fixed-rule check for repeating patterns of action names, with no LLM calls (SDK), and for repeated prompts (gateway). The SDK looks at the last 8 steps by default, so it needs at least 8 steps before it can stop a run |
-| 💰 | **Cost Limit** | USD limit per run (SDK) and per session and month (gateway). Calls are refused once the limit is reached, and a streamed reply is cut as soon as it takes the run past the limit (SDK and gateway). A non-streamed call's cost is known only when it returns, so the one call that crosses the limit is paid for; stream long replies to cap that. Built-in prices for 106 model names (OpenAI, Anthropic, Google, Meta, Mistral); unlisted models get a default estimate, so pass your own `cost` for them |
+| 🔄 | **Loop Detection** | Fixed rules, no LLM call. SDK: stops a run whose latest actions repeat by name (by default, within the last 8 actions: one action 3 times in a row, or a pattern of 2 or more actions twice in a row). Gateway: stops a session that sends the same request 3 times in a row. Settings and exact rules: [Loop Detection](#loop-detection) |
+| 💰 | **Cost Limit** | USD limit per run (SDK) and per session and per month (gateway). Every call is checked before it is sent and refused once the limit is reached. A streamed reply is cut as soon as it takes the run past the limit (SDK and gateway). Spend can pass the limit only through calls already running when it is reached: a non-streamed call's cost is known only when it returns, and calls running in parallel each finish. Built-in prices for 108 model ids, including Bedrock, Vertex and router spellings; `set_model_price()` adds any other model. See [Model Prices](#model-prices) |
 | ⏱️ | **Step and Time Limits** | Maximum steps and run time per run |
 | 🛡️ | **Action Rules** | Allow and deny lists with glob patterns on tool names, rate limits per tool, and approval rules. Applied by the SDKs to every checked step and tool, and by the gateway to every tool call a model asks for |
 | 🌐 | **Gateway** | OpenAI-style `chat/completions` proxy with streaming. See [what it checks](#gateway-proxy) |
@@ -150,7 +153,30 @@ Cost is counted from the tokens or cost you pass to `log_step`.
 | 🔌 | **API Outage** | If the SteerPlane API can't be reached, SDK limits keep working on reported steps. Dashboard data is not sent |
 | 🧪 | **CI** | GitHub Actions: lint, tests, TypeScript type check, Docker build on `main` |
 
-> **Hosted plan:** adds more protections, including human approval for `enforcement="alert"`. The free self-hosted API in this repository stops the run instead. Details: [steerplane.com/plans](https://www.steerplane.com/plans).
+## Open Source and SteerPlane Cloud
+
+SteerPlane comes in two versions. This repository is the free, MIT-licensed one. SteerPlane Cloud is the paid, hosted version with the full set of protections.
+
+**Free, in this repository** (everything in this README):
+- spend, step and time limits per run; per-session and monthly budgets and request rates per key at the gateway
+- streamed replies cut at the cost limit, and a kill switch that reaches a live SDK run in about 2 seconds
+- action rules (deny, allow, rate limits, approval callback) in the SDKs, and on tool calls at the gateway
+- loop detection by action name (SDK) and for repeated requests (gateway)
+- automatic checks for OpenAI, Anthropic, Google Gen AI, LiteLLM and MCP calls; integrations for LangChain, OpenAI Agents SDK, CrewAI and AutoGen; hooks for Claude Code and 7 other coding agents
+- the self-hosted API, gateway (OpenAI and Anthropic formats), dashboard, CLI and Docker Compose setup
+
+**SteerPlane Cloud (paid)** adds the cases the free version leaves to you:
+- loops recognised by what each call does, not just its name, so a run that calls one tool over a list is not stopped; loops between agents; a stop when an agent is busy but making no progress
+- one budget shared by a team of agents, spend caps per key, prompt-size and multi-model limits
+- human approval that waits for a person (dashboard, email alerts), including `enforcement="alert"`
+- data-flow rules, a payment guard, a secret and personal-data guard, a guard against instructions planted in tool output, system boundaries, short-lived access, alerts when a tool changes
+- recovery after a block, and undo for actions that support it
+- a check that the job was actually finished, a tamper-proof record, rules suggested from your own runs, and export to your monitoring tools
+- hosting and upgrades run by us; a dedicated instance on larger plans
+
+**Neither version** checks whether a model's answer is true, filters content in general, or is a complete prompt-injection defence, and neither can control calls that don't go through it. Use SteerPlane next to those layers, not instead of them.
+
+Plans: [steerplane.com/plans](https://www.steerplane.com/plans).
 
 ---
 
@@ -300,6 +326,7 @@ defaults:
   max_steps: 100
   max_runtime_sec: 1800
   loop_window_size: 10
+  loop_min_repetitions: 2  # raise it to let a run call one tool over a long list
   detect_loops: true       # set false to stop loop detection from ending runs
 
 policy:
@@ -311,6 +338,33 @@ policy:
 **Merge order:** explicit decorator arguments, then `.steerplane.yml`, then built-in defaults. The file is found by walking up from the current directory.
 
 With `@guard`, the `policy:` section (`denied_actions`, `allowed_actions`, `rate_limits`, `require_approval`) applies to every reported step. `SteerPlane.run()` and the TypeScript SDK don't read this file.
+
+---
+
+## Loop Detection
+
+Loop detection is a fixed rule over the names of the latest actions. No model is asked.
+
+**SDK rules** (Python and TypeScript, same code):
+- It looks at the last `loop_window_size` actions (default 8). Nothing is checked until that many actions are recorded.
+- One action repeated back to back is a loop at 3 repeats, or at `loop_min_repetitions` if that is higher.
+- A pattern of 2 or more actions repeated back to back is a loop at `loop_min_repetitions` repeats (default 2).
+- Only the most recent actions count: the repeats must run up to the latest action.
+
+| Last 8 actions | Result (defaults) |
+|---|---|
+| `search` ×8 | loop (`search` ×3 at the end) |
+| `plan, search, read, search, read, search, read, write` | no loop (the latest actions don't repeat) |
+| `a, b, c, d, x, y, x, y` | loop (`x, y` twice at the end) |
+| `search` ×7 | not checked yet (fewer than 8 actions) |
+
+**What counts as an action:** the step names you report, and, when you pass `detect_loops=True` to `@guard`, the model calls and tool calls it picks up by itself. Without that flag, `@guard` leaves automatic calls out of the loop check, because names alone can't tell a loop from a run working through a list.
+
+**What it does not see:** arguments and results. `search("A")`, `search("B")` and `search("A")` are three `search` actions. A run that calls one tool for each item in a list is stopped once the repeats reach the threshold. For such runs, raise `loop_min_repetitions` above the longest list (and `loop_window_size` with it), or pass `detect_loops=False` and rely on the step, time and cost limits. The threshold applies to multi-step patterns too, so a high value also lets those repeat longer before the run is stopped.
+
+**Gateway rule:** the gateway hashes each request's full message list (SHA-256). On the OpenAI route, a session that sends the same request 3 times in a row, or repeats a sequence of requests 3 times within its last 10, is refused (the Anthropic route skips this check, because Claude Code resends the same body when it retries). An agent that adds to its conversation on every turn sends a different request each time, so this rule catches retry storms and stateless loops, not loops inside a growing conversation. The session cost limit and request rate stop those.
+
+**Not in the open-source version:** telling repeated calls apart by their arguments or results, and loops between agents. SteerPlane Cloud covers both (see [Open Source and SteerPlane Cloud](#open-source-and-steerplane-cloud)).
 
 ---
 
@@ -388,16 +442,16 @@ result = monitor.initiate_chat(user_proxy, assistant, message="Hello!")
 
 This uses AG2's classic API (`ag2` before 1.0). The newer `autogen-agentchat` package is a different API and is not supported.
 
-### What the integrations don't cover
+### Where the integrations stop, and what to use there
 
-- **Calls they aren't passed to.** A LangChain handler set only on the model doesn't see tools. An agent used through `Agent.as_tool()` in the OpenAI Agents SDK is a separate run and isn't counted. An AG2 group chat manager's own speaker selection calls aren't counted.
-- **Models that report no token usage.** Those calls cost $0 against the cost limit. The step limit still applies.
-- **Parallel tool calls.** Tool calls the model asks for together can all start before the first one is recorded, so a batch can pass the step limit by up to its own size. A denied tool never runs.
-- **The call that crosses the cost limit.** A model call's cost is known only when it returns, so that call has already been paid for. The run stops there.
+| Not covered | What to use |
+|---|---|
+| Calls the integration isn't passed to: a LangChain handler set only on the model doesn't see tools; an agent used through `Agent.as_tool()` (OpenAI Agents SDK) is a separate run; an AG2 group chat manager's own speaker-selection calls | Attach the handler to the agent or executor, not only the model; give a sub-agent its own monitor; or send every model call through the [gateway](#gateway-proxy), which sees them all |
+| Models that report no token usage: they count $0 against the cost limit | The step and time limits still apply, so set them; or use the gateway, which prices streamed replies from their length |
+| Parallel tool calls: tools the model asks for together can all start before the first is recorded, so a batch can pass the step limit by up to its own size (a denied tool never runs) | Leave headroom in `max_steps` for your largest batch, or turn off parallel tool calls in the model request |
+| The model call that crosses the cost limit: its cost is known only when it returns, so it is paid for, and the run stops there | Stream replies (cut at the limit by `@guard` and the gateway), and set the limit with that one call in mind |
 
-To put a spend limit on every model call sent through one place, use the [Gateway Proxy](#gateway-proxy).
-
-**Loop detection is off by default in these integrations.** It matches on action names only, so with it on, a run calling the same tool over a list is stopped as a loop. Pass `detect_loops=True` to turn it on. One handler or monitor is one run, so create a new one for each run.
+**Loop detection is off by default in these integrations.** It matches on action names, so a run that calls one tool over a list would be stopped as a loop. Pass `detect_loops=True` to turn it on, with `loop_min_repetitions` set above the longest list your agent works through. One handler or monitor is one run, so create a new one for each run.
 
 Install only the integration you need:
 ```bash
@@ -448,10 +502,22 @@ for chunk in stream:
 
 **Claude through this OpenAI route:** for `claude-*` model names the gateway converts the request to Anthropic's format and the reply back to OpenAI's. That covers system prompts, images, tools, `tool_choice`, tool calls and tool results, and streamed replies arrive as normal OpenAI chunks, so an OpenAI client's tool loop works unchanged. Pricing includes Claude's prompt-cache tokens.
 
-**Not covered by the gateway in this repository:**
-- Loop detection on tool calls. The gateway's loop check looks at repeated prompts; the SDK checks repeated actions.
-- Bypass. In this setup your agent holds the provider key, so it could also call the provider directly. The gateway only controls what is sent through it.
-- Several workers without Redis. Session, loop and rate state is kept in memory unless `REDIS_URL` is set, so run one API worker or set `REDIS_URL`.
+**Limits shared by several agents.** Gateway limits belong to the SteerPlane key, not to one agent:
+- every agent and process using one key shares that key's **monthly budget** and **requests per minute**;
+- requests that send the same `X-SteerPlane-Session-ID` header share one **session**: one session cost limit, one run on the dashboard and one repeated-request check. Send the same session ID from a parent agent and its sub-agents to put them under one budget;
+- without the header, each key has one default session, which closes after 30 minutes without requests (`STEERPLANE_GATEWAY_SESSION_IDLE_SEC`);
+- give each client, team or environment its own key to keep their budgets apart.
+
+SDK limits (`@guard`) are per run: two separately guarded agents have two budgets. To share one budget across agents with the free version, send their model calls through the gateway with one key and session.
+
+**Where the gateway stops, and what to use there:**
+
+| Not covered | What to use |
+|---|---|
+| Loops inside a growing conversation: the repeated-request check compares whole requests, and an agent that adds to its conversation sends a different one each turn | The session cost limit and request rate; for loops by action, the SDK's [loop detection](#loop-detection) |
+| Calls that don't go through it: in this setup the agent holds the provider key, so it could call the provider directly | Keep every model client pointed at the gateway. SteerPlane Cloud keeps the provider key on the server, so the agent never holds it |
+| Several API workers without Redis: session, loop and rate state is kept in memory | Run one API worker, or set `REDIS_URL` |
+| Approval rules: this self-hosted gateway has no approval service, so a tool that needs approval is refused | SteerPlane Cloud holds the call until a person answers |
 
 ### Claude Code and the Anthropic SDKs
 
@@ -488,6 +554,23 @@ What happens then:
 - **The run ends with the session.** It shows as completed when Claude Code exits, or after 30 minutes without activity, and opens again if the session is resumed.
 
 If the server can't be reached, usage is kept and sent with the next event; `steerplane claude-code hook --fail-closed` refuses new prompts until it answers. `steerplane claude-code uninstall` removes the hooks and keeps your other hooks. If Claude Code's model calls also go through the gateway (`ANTHROPIC_BASE_URL`), the hook doesn't send usage, so nothing is counted twice. SteerPlane Cloud adds more checks for Claude Code on top of these.
+
+### One command for every coding agent
+
+```bash
+pip install -U "steerplane[cli]"
+export STEERPLANE_API_KEY=sk_sp_your_steerplane_key
+steerplane install --dry-run        # list the coding agents found on this machine
+steerplane install --save-key       # add SteerPlane to each of them
+```
+
+`steerplane install` finds Claude Code, Codex, Antigravity, Gemini CLI, Copilot CLI, OpenCode, OpenClaw and Hermes Agent and runs each agent's own `install`. `--only <agent>` (repeatable) limits it, and `--url` points it at your own SteerPlane server.
+
+For tools it doesn't know:
+- **A tool with Claude-Code-style hooks:** point its pre-tool-use hook at `steerplane hook --name <tool>`. It reads the hook event on stdin and answers allow or deny.
+- **A tool with no hooks** (Aider, a script, a LangChain, CrewAI or n8n process started from a shell): `steerplane run -- <command>` starts it with `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL` and their keys set for that program only, so its model calls go through the gateway. `--name` sets the name its runs show under.
+
+**Hermes Agent** (`steerplane hermes install`) gets a Python plugin: tool calls are checked before they run, and each model call's tokens are counted.
 
 ### Other coding agents: Codex, Antigravity, OpenCode, OpenClaw, Gemini CLI, Copilot CLI
 
@@ -556,6 +639,9 @@ export STEERPLANE_ADMIN_TOKEN=your-admin-token
 | `steerplane claude-code uninstall` | Remove them |
 | `steerplane <agent> install` | Add SteerPlane to `codex`, `antigravity`, `opencode`, `openclaw`, `gemini-cli` or `copilot` (`--scope user\|project`) |
 | `steerplane <agent> uninstall` | Remove it |
+| `steerplane install` | Add SteerPlane to every coding agent found on this machine (`--dry-run`, `--only`, `--url`, `--save-key`) |
+| `steerplane hook --name <tool>` | Hook command for any tool with Claude-Code-style hooks |
+| `steerplane run -- <command>` | Start any program with its model calls going through the gateway |
 
 ---
 
@@ -592,7 +678,7 @@ The SDKs also accept `enforcement="alert"` (ask a person when a cost, step or ti
 
 > Policy violations, and loops while loop detection is on (the SDK default), always end the run, whatever the mode.
 >
-> If your agent repeats a tool on purpose (for example, once per item in a list), pass `detect_loops=False` (Python) or `detectLoops: false` (TypeScript). Cost, step, time and policy limits still apply.
+> If your agent repeats a tool on purpose (for example, once per item in a list), raise `loop_min_repetitions` (TypeScript: `loopMinRepetitions`) above the length of the list, or pass `detect_loops=False` (`detectLoops: false`). Cost, step, time and policy limits still apply.
 
 ---
 
@@ -693,9 +779,36 @@ Interactive docs are at `http://localhost:8000/docs`.
 
 ## Model Prices
 
-The SDK has built-in prices for 106 model names from OpenAI, Anthropic, Google, Meta and Mistral. The list is in [`sdk/steerplane/model_pricing.json`](sdk/steerplane/model_pricing.json). Provider prices change, so check the figures you depend on. Unlisted models use a default estimate.
+Built-in prices cover 108 model ids from OpenAI, Anthropic, Google, Meta and Mistral, in USD per 1M tokens, from each provider's pricing page (the date is in [`sdk/steerplane/pricing.py`](sdk/steerplane/pricing.py)). The table is [`sdk/steerplane/model_pricing.json`](sdk/steerplane/model_pricing.json); the gateway and the TypeScript SDK use the same figures, and a test fails if they drift.
+
+A model id is matched by its longest known prefix, in any of these spellings:
+- direct: `gpt-4o-mini`, `claude-sonnet-4-5-20250929`
+- routers: `openai/gpt-4o-mini`, `anthropic/claude-opus-4.8`, `azure/gpt-4o-mini`
+- Bedrock: `anthropic.claude-3-5-sonnet-20240620-v1:0`, `us.anthropic.claude-...`, `meta.llama3-70b-instruct-v1:0`
+- Vertex: `claude-3-5-sonnet@20240620`, `publishers/google/models/gemini-1.5-pro`
+
+**A model with no price** is priced at a default estimate, and SteerPlane says so once per model (a warning in the `steerplane` logger; `console.warn` in TypeScript; the API log for the gateway). Set the real price:
+
+```python
+import steerplane
+steerplane.set_model_price("acme-llm", input_per_million=0.50, output_per_million=1.50)
+```
+
+```typescript
+import { setModelPrice } from "steerplane";
+setModelPrice("acme-llm", 0.5, 1.5);
+```
+
+This applies to every call in the process, including calls `@guard` counts by itself, and also overrides a built-in price. For the gateway, set `STEERPLANE_MODEL_PRICES='{"acme-llm": {"input": 0.5, "output": 1.5}}'`. For billing-exact cost on any step, pass `cost=` to `log_step`. Provider prices change, so check the figures you depend on.
 
 ---
+
+## Maintainers, Tests and Security
+
+- **Maintainers:** Vijay M (Founder) and Sriraksha (Co-Founder).
+- **Tests:** 640+ Python tests (SDK and API) and 23 TypeScript tests run in GitHub Actions on every push and pull request, along with lint, the TypeScript type check and a Docker build. Each release is also checked against real model calls.
+- **Releases:** [GitHub Releases](https://github.com/vijaym2k6/SteerPlane/releases) and the [CHANGELOG](CHANGELOG.md). Versions follow semantic versioning.
+- **Security:** report a vulnerability privately as described in [SECURITY.md](SECURITY.md). It also lists what data the SDK and gateway send, and where.
 
 ## Contributing
 
@@ -726,7 +839,7 @@ MIT — see [LICENSE](LICENSE) for details.
 
 <p align="center">
   <img src="assets/logo.jpg" alt="SteerPlane" width="48" /><br>
-  <b>SteerPlane v1.2.4</b><br>
+  <b>SteerPlane v1.2.5</b><br>
   <a href="https://www.steerplane.com">steerplane.com</a> · <a href="PATENTS.md">Patent Published, pending</a><br>
   <em>"Ship agents. Not incidents."</em>
 </p>
