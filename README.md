@@ -32,6 +32,18 @@ AI agents can call APIs, run code and change real data. Without limits in code, 
 
 A line in the prompt can be ignored by the model. SteerPlane's checks are fixed rules in code, with no AI model deciding.
 
+## Why SteerPlane
+
+SteerPlane is the best fit when you need **hard limits on what a running agent does and spends**:
+
+- **One layer for the whole run:** spend, step and time limits, loop detection, tool-call rules and a kill switch together.
+- **Before the call, not after:** model calls and tool calls are checked before they run; streamed replies are cut at the limit; a refused tool call never reaches the agent.
+- **Fixed rules, no LLM judge:** deterministic, explainable decisions, about 0.05 ms per check in the SDK.
+- **Works with what you run:** OpenAI, Anthropic, Google Gen AI, LiteLLM and MCP calls checked automatically; LangChain, OpenAI Agents SDK, CrewAI and AutoGen; a drop-in gateway; hooks for Claude Code and 7 other coding agents.
+- **Free and open source (MIT), self-hosted in minutes,** with [SteerPlane Cloud](#open-source-and-steerplane-cloud) for the full set of protections.
+
+It works alongside model gateways, tracing and evaluation tools: LiteLLM routes and budgets model traffic, Langfuse traces it, SteerPlane stops the run that goes wrong. Comparisons: [docs FAQ](https://docs.steerplane.com/docs/faq) and [steerplane.com/compare](https://www.steerplane.com/compare).
+
 ## How It Works
 
 SteerPlane checks what it can see. There are three ways to connect it:
@@ -174,7 +186,7 @@ SteerPlane comes in two versions. This repository is the free, MIT-licensed one.
 - a check that the job was actually finished, a tamper-proof record, rules suggested from your own runs, and export to your monitoring tools
 - hosting and upgrades run by us; a dedicated instance on larger plans
 
-**Neither version** checks whether a model's answer is true, filters content in general, or is a complete prompt-injection defence, and neither can control calls that don't go through it. Use SteerPlane next to those layers, not instead of them.
+**Works alongside your other layers.** SteerPlane is the enforcement layer: it decides whether a call may run. It pairs with tools that judge text (evaluation, content filters) and with your tracing tool. Even when a bad answer or an injected instruction gets past those, SteerPlane still refuses a denied tool and holds the budget.
 
 Plans: [steerplane.com/plans](https://www.steerplane.com/plans).
 
@@ -364,7 +376,7 @@ Loop detection is a fixed rule over the names of the latest actions. No model is
 
 **Gateway rule:** the gateway hashes each request's full message list (SHA-256). On the OpenAI route, a session that sends the same request 3 times in a row, or repeats a sequence of requests 3 times within its last 10, is refused (the Anthropic route skips this check, because Claude Code resends the same body when it retries). An agent that adds to its conversation on every turn sends a different request each time, so this rule catches retry storms and stateless loops, not loops inside a growing conversation. The session cost limit and request rate stop those.
 
-**Not in the open-source version:** telling repeated calls apart by their arguments or results, and loops between agents. SteerPlane Cloud covers both (see [Open Source and SteerPlane Cloud](#open-source-and-steerplane-cloud)).
+**More in SteerPlane Cloud:** loops recognised by what each call does (so a run working through a list keeps going while a stuck run stops), and loops between agents. See [Open Source and SteerPlane Cloud](#open-source-and-steerplane-cloud).
 
 ---
 
