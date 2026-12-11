@@ -13,6 +13,13 @@
  *   result reaches your code, so a denied tool is stopped before it runs. Each
  *   one also counts as a step.
  *
+ * - During a streamed reply: the stream is stopped once the run's cost,
+ *   counting the reply so far, passes the run's cost limit, or as soon as the
+ *   run is ended from outside (`steerplane runs kill`).
+ * - Tools your code runs through `tool()` are checked before they run, even
+ *   when no model asked for them; a tool the model already asked for (and that
+ *   was checked then) isn't checked or counted twice.
+ *
  * Covered: `chat.completions.create`, `responses.create` and Anthropic
  * `messages.create`, including `stream: true`, and the helpers built on them
  * (`parse`, `stream`, `runTools`). A stream is recorded when it has been read
@@ -28,8 +35,8 @@ import { join } from "node:path";
 
 import { getActiveRun } from "./runtime-context.js";
 import type { RunManager } from "./run-manager.js";
-import { SteerPlaneError } from "./errors.js";
-import { anthropicTokens, anthropicUsageCost } from "./model-pricing.js";
+import { CostLimitExceeded, RunTerminatedError, SteerPlaneError } from "./errors.js";
+import { anthropicTokens, anthropicUsageCost, pricePerToken } from "./model-pricing.js";
 
 type Provider = "openai_chat" | "openai_responses" | "anthropic";
 type AnyRecord = Record<string, unknown>;
@@ -330,6 +337,7 @@ async function record(
   // Tool calls the model asked for: action rules apply before the agent runs them.
   for (const [name, args] of reading.toolCalls) {
     await run.checkBeforeStep(name, { source: "auto", arguments: args });
+    run.pendingTools.set(name, (run.pendingTools.get(name) ?? 0) + 1);
     await run.logStep({
       action: name,
       cost: 0,
@@ -366,11 +374,14 @@ class StreamCollector {
   private chatTools = new Map<number, [string, string]>();
   private anthropicUsage: AnyRecord = {};
   private anthropicTools = new Map<number, [string, string]>();
-  private done = false;
+  done = false;
+  /** Text received so far, for the running cost. */
+  chars = 0;
+  private inputEstimate: number | null = null;
 
   constructor(
     private readonly provider: Provider,
-    private readonly run: RunManager,
+    readonly run: RunManager,
     private readonly body: AnyRecord,
     private readonly start: number
   ) {}
@@ -382,6 +393,9 @@ class StreamCollector {
         const kind = get(event, "type");
         if (kind === "response.completed" || kind === "response.incomplete") {
           this.final = get(event, "response");
+        } else if (typeof kind === "string" && kind.endsWith(".delta")) {
+          const delta = get(event, "delta");
+          if (typeof delta === "string") this.chars += delta.length;
         }
       } else this.feedAnthropic(event);
     } catch {
@@ -395,6 +409,8 @@ class StreamCollector {
     const usage = get(chunk, "usage");
     if (usage) this.reading.openaiChatUsage(usage);
     for (const choice of list(get(chunk, "choices"))) {
+      const content = get(get(choice, "delta"), "content");
+      if (typeof content === "string") this.chars += content.length;
       for (const call of list(get(get(choice, "delta"), "tool_calls"))) {
         const idx = Number(get(call, "index") ?? 0) || 0;
         const slot = this.chatTools.get(idx) ?? ["", ""];
@@ -402,7 +418,10 @@ class StreamCollector {
         const name = get(fn, "name");
         const args = get(fn, "arguments");
         if (typeof name === "string" && name) slot[0] = name;
-        if (typeof args === "string") slot[1] += args;
+        if (typeof args === "string") {
+          slot[1] += args;
+          this.chars += args.length;
+        }
         this.chatTools.set(idx, slot);
       }
     }
@@ -431,11 +450,62 @@ class StreamCollector {
       }
     } else if (kind === "content_block_delta") {
       const delta = get(event, "delta");
+      for (const field of ["text", "partial_json", "thinking"]) {
+        const v = get(delta, field);
+        if (typeof v === "string") this.chars += v.length;
+      }
       const slot = this.anthropicTools.get(Number(get(event, "index") ?? 0) || 0);
       if (slot && get(delta, "type") === "input_json_delta") {
         slot[1] += String(get(delta, "partial_json") ?? "");
       }
     }
+  }
+
+  private estimate(): [number, number] {
+    if (this.inputEstimate === null) {
+      const sent: AnyRecord = {};
+      for (const k of ["messages", "input", "system", "tools"]) sent[k] = this.body[k];
+      this.inputEstimate = Math.floor(JSON.stringify(sent).length / 4);
+    }
+    return [
+      this.reading.inputTokens || this.inputEstimate,
+      Math.max(this.reading.outputTokens, Math.floor(this.chars / 4)),
+    ];
+  }
+
+  runningCost(): number {
+    const [tin, tout] = this.estimate();
+    const price = pricePerToken(modelName(this.body, this.reading));
+    return tin * price.input + tout * price.output;
+  }
+
+  /** True once the run's cost, with this reply so far, passes its limit. */
+  overLimit(): boolean {
+    const run = this.run;
+    if (this.done || run.isTerminated || run.alertMode) return false;
+    return run.costTracker.totalCost + this.runningCost() > run.costTracker.maxCostUsd;
+  }
+
+  /** Record the reply so far (estimated) and end the run on its cost limit. */
+  async cutForCost(): Promise<never> {
+    const [tin, tout] = this.estimate();
+    this.reading.inputTokens = tin;
+    this.reading.outputTokens = tout;
+    this.reading.hasUsage = true;
+    this.reading.cost = undefined;
+    this.reading.toolCalls = []; // a cut reply's tool calls are incomplete: never run them
+    this.done = true;
+    await record(this.run, this.provider, this.body, this.reading, this.start);
+    throw new CostLimitExceeded(this.run.costTracker.totalCost, this.run.costTracker.maxCostUsd);
+  }
+
+  /** The run was ended from outside: count the reply so far, then stop. */
+  cutForKill(): never {
+    if (!this.done) {
+      this.done = true;
+      this.run.costTracker.totalCost += this.runningCost();
+    }
+    throw new RunTerminatedError(this.run.runId, this.run.terminationMessage ?? "Run terminated");
   }
 
   async finish(): Promise<void> {
@@ -473,7 +543,10 @@ function wrapStream(inner: unknown, collector: StreamCollector): unknown {
     let failed = false;
     try {
       for await (const event of source) {
+        // Leaving this loop by throwing closes the connection to the provider.
+        if (collector.run.isTerminated && !collector.done) collector.cutForKill();
         collector.feed(event);
+        if (collector.overLimit()) await collector.cutForCost();
         yield event;
       }
     } catch (err) {
@@ -493,4 +566,48 @@ function wrapStream(inner: unknown, collector: StreamCollector): unknown {
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
+}
+
+// ─── tool() ──────────────────────────────────────────────
+
+/**
+ * Check and record one tool your code is about to run. A tool the model asked
+ * for in this run was already checked when the reply arrived, so running it
+ * isn't checked or counted again.
+ */
+export async function toolStep(run: RunManager, name: string, source = "tool"): Promise<void> {
+  const pending = run.pendingTools.get(name) ?? 0;
+  if (pending > 0) {
+    run.pendingTools.set(name, pending - 1);
+    return;
+  }
+  await run.checkBeforeStep(name, { source });
+  await run.logStep({
+    action: name,
+    cost: 0,
+    metadata: { source, kind: "tool_run" },
+    checkPolicy: false,
+    loopCheck: run.autoLoopCheck,
+  });
+}
+
+/**
+ * Wrap a function your agent runs as a tool. Inside a run, each call is checked
+ * against the action rules and limits before the function runs, and counted as
+ * one step. Outside a run it runs as usual.
+ *
+ *     const deleteCustomer = tool(async (id: string) => { ... }, { name: "delete_customer" });
+ */
+export function tool<TArgs extends unknown[], TResult>(
+  fn: (...args: TArgs) => TResult | Promise<TResult>,
+  opts: { name?: string } = {}
+): (...args: TArgs) => Promise<TResult> {
+  const name = opts.name || fn.name || "tool";
+  return async (...args: TArgs): Promise<TResult> => {
+    const run = getActiveRun();
+    if (run && !(["completed", "failed"].includes(run.status) && !run.isTerminated)) {
+      await toolStep(run, name);
+    }
+    return await fn(...args);
+  };
 }

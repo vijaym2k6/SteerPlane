@@ -28,10 +28,11 @@
  * @packageDocumentation
  */
 
-export const VERSION = "1.2.3";
+export const VERSION = "1.2.4";
 
 // Main APIs
 export { guard, SteerPlane, getActiveRun } from "./guard.js";
+export { tool } from "./auto-instrument.js";
 export type { GuardOptions, SteerPlaneOptions, RunOptions } from "./guard.js";
 
 // Core classes

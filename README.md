@@ -63,19 +63,36 @@ def run_agent():
     ...
 ```
 
-Inside `@guard`, every call through the `openai` or `anthropic` client (Chat Completions, Responses, Messages; sync, async and streaming) is:
+Inside `@guard`, every model call through these clients is checked with no extra code: `openai` (Chat Completions, Responses, and their `parse` and `stream` helpers), `anthropic` (`messages.create` and `messages.stream`), Google's `google-genai` (`generate_content`, `generate_content_stream`) and LiteLLM (`litellm.completion` / `acompletion`). Sync, async and streaming. Each call is:
 
-- **checked before it goes out.** Once the step or cost limit is reached, the next call raises and is never sent.
+- **checked before it goes out.** Once the step, cost or time limit is reached, or the run was ended from outside, the next call raises and is never sent.
+- **watched while it streams.** A streamed reply is cut, and the connection closed, as soon as the run's cost with the reply so far passes the cost limit, or the run is ended with `steerplane runs kill`.
 - **counted** as a step, with tokens and cost from the provider's usage.
 - **checked for tool calls.** If the model asks for a tool your policy denies (here `delete_customer`), the call raises before your code can run the tool. `require_approval` rules call your `approval_callback` with the tool's arguments.
 
+Tools are checked before they run, even when no model asked for them:
+
+- **MCP:** every `ClientSession.call_tool(...)` made inside the run.
+- **Your own functions:** mark them with `@steerplane.tool` (TypeScript: `tool(fn, { name })`).
+
+```python
+import steerplane
+
+@steerplane.tool
+def delete_customer(customer_id: str):
+    ...   # never reached inside a run whose rules deny delete_*
+```
+
+A tool the model asked for was already checked when the reply arrived, so running it isn't checked or counted twice.
+
+**Threads** started inside the run (`threading.Thread`, `ThreadPoolExecutor`, `run_in_executor`) carry the run, so calls made in them are checked too.
+
 What it does **not** cover, so report these yourself or use the gateway:
 
-- the tool's own work (a tool that runs without a model asking for it, such as plain Python you call)
-- other HTTP clients or providers (raw `requests`, Gemini, Bedrock SDKs)
-- threads started inside the run (Python threads don't carry the run with them)
-- the `.stream()` helpers and `with_streaming_response`
-- cost of OpenAI streams, unless you pass `stream_options={"include_usage": True}`
+- tools your code runs without a model asking, MCP or `@steerplane.tool`
+- other HTTP clients and providers (raw `requests`, Bedrock SDKs), and processes started from the run
+- `with_streaming_response`
+- exact cost of OpenAI streams, unless you pass `stream_options={"include_usage": True}` (without it, the stream is estimated from its length)
 
 Turn it off with `@guard(auto_instrument=False)`, for example if you already log model calls yourself or use a framework integration (otherwise each call is counted twice).
 
@@ -120,10 +137,10 @@ Cost is counted from the tokens or cost you pass to `log_step`.
 
 | | Feature | What It Does |
 |---|---------|-------------|
-| 🔄 | **Loop Detection** | Fixed-rule check for repeating patterns of action names, with no LLM calls. The SDK looks at the last 8 steps by default, so it needs at least 8 steps before it can stop a run |
-| 💰 | **Cost Limit** | USD limit per run (SDK) and per session and month (gateway). A step's cost is counted after it happens, so the call that crosses the limit is already paid for. Built-in prices for 106 model names (OpenAI, Anthropic, Google, Meta, Mistral); unlisted models get a default estimate, so pass your own `cost` for them |
+| 🔄 | **Loop Detection** | Fixed-rule check for repeating patterns of action names, with no LLM calls (SDK), and for repeated prompts (gateway). The SDK looks at the last 8 steps by default, so it needs at least 8 steps before it can stop a run |
+| 💰 | **Cost Limit** | USD limit per run (SDK) and per session and month (gateway). Calls are refused once the limit is reached, and a streamed reply is cut as soon as it takes the run past the limit (SDK and gateway). A non-streamed call's cost is known only when it returns, so the one call that crosses the limit is paid for; stream long replies to cap that. Built-in prices for 106 model names (OpenAI, Anthropic, Google, Meta, Mistral); unlisted models get a default estimate, so pass your own `cost` for them |
 | ⏱️ | **Step and Time Limits** | Maximum steps and run time per run |
-| 🛡️ | **Action Rules** | Allow and deny lists with glob patterns, and rate limits per action |
+| 🛡️ | **Action Rules** | Allow and deny lists with glob patterns on tool names, rate limits per tool, and approval rules. Applied by the SDKs to every checked step and tool, and by the gateway to every tool call a model asks for |
 | 🌐 | **Gateway** | OpenAI-style `chat/completions` proxy with streaming. See [what it checks](#gateway-proxy) |
 | 🖥️ | **Dashboard** | Next.js dashboard for runs, step timelines, costs, policies and API keys |
 | 🔧 | **CLI** | `steerplane status`, `runs`, `keys`, `logs` |
@@ -427,12 +444,14 @@ for chunk in stream:
 
 **During a streamed reply:** the gateway cuts the stream when the estimated session cost reaches the limit. While streaming, output tokens are estimated from the text length, so the cut is approximate.
 
+**Checked on each reply: action rules on tool calls.** When the model asks for tools, each tool name is checked against the active policies saved in the dashboard or REST API (the same ones the SDKs load), in the SDK's order: deny list, allow list, rate limits, approval rules. A reply asking for a refused tool is never delivered: the agent gets HTTP 403 (`policy_violation` or `approval_required`, with the policy and rule) or 429 (`rate_limited`) instead, so the tool call never reaches it. In a streamed reply, the text before the tool call still arrives, the tool call is not sent, and the stream ends with an error event. The model call itself was already made, so its cost counts. Rate limits count per SteerPlane key. This self-hosted gateway has no approval service, so an approval rule refuses the tool call (SteerPlane Cloud waits for a person's answer). Policies named for a coding agent (`claude-code...`, `codex...`, `coding-agents...`) apply to that agent's hooks only.
+
 **Claude through this OpenAI route:** for `claude-*` model names the gateway converts the request to Anthropic's format and the reply back to OpenAI's. That covers system prompts, images, tools, `tool_choice`, tool calls and tool results, and streamed replies arrive as normal OpenAI chunks, so an OpenAI client's tool loop works unchanged. Pricing includes Claude's prompt-cache tokens.
 
 **Not covered by the gateway in this repository:**
-- Action rules. It does not apply allow or deny lists to tool calls, and it does not use policies saved in the dashboard (the SDKs do, see [Policy Engine](#policy-engine)).
+- Loop detection on tool calls. The gateway's loop check looks at repeated prompts; the SDK checks repeated actions.
 - Bypass. In this setup your agent holds the provider key, so it could also call the provider directly. The gateway only controls what is sent through it.
-- Several workers. Session and loop state is kept in memory, so run one API worker.
+- Several workers without Redis. Session, loop and rate state is kept in memory unless `REDIS_URL` is set, so run one API worker or set `REDIS_URL`.
 
 ### Claude Code and the Anthropic SDKs
 
@@ -445,7 +464,7 @@ export ANTHROPIC_CUSTOM_HEADERS="X-LLM-API-Key: sk-ant-your-anthropic-key"
 claude
 ```
 
-The request body and `anthropic-*` headers go to Anthropic unchanged, and streams are relayed event by event. The key's model rules, session cost limit, monthly budget and requests per minute are checked before each call, and a stream is stopped with an Anthropic error event when the session cost reaches the limit. The repeated-prompt check does not run on this route, because Claude Code resends the same body when it retries. Tool calls are not checked here either.
+The request body and `anthropic-*` headers go to Anthropic unchanged, and streams are relayed event by event. The key's model rules, session cost limit, monthly budget and requests per minute are checked before each call, and a stream is stopped with an Anthropic error event when the session cost reaches the limit. The repeated-prompt check does not run on this route, because Claude Code resends the same body when it retries. Tool calls in replies are checked against the same action rules as on the OpenAI route: a refused one gets an Anthropic `permission_error` (or `rate_limit_error`), and a streamed reply stops with an error event before the tool call is sent.
 
 ### Claude Code hooks
 
@@ -528,7 +547,7 @@ export STEERPLANE_ADMIN_TOKEN=your-admin-token
 | `steerplane status` | Check API server health |
 | `steerplane runs list` | List recent runs (filter by `--status`) |
 | `steerplane runs inspect <id>` | Full run detail with step-by-step table |
-| `steerplane runs kill <id>` | Force-terminate a live run |
+| `steerplane runs kill <id>` | End a live run. A connected SDK run notices within about 2 seconds (`kill_check_interval_sec`): a live model stream is cut and its next model call, tool call or step is refused, and `on_kill` is called if you set it. Work your code does between calls isn't interrupted, so use `on_kill` to stop it. A gateway session refuses its next request |
 | `steerplane keys list` | List all API keys |
 | `steerplane keys create --name prod` | Generate a new API key |
 | `steerplane keys revoke <id>` | Revoke a key |
@@ -561,7 +580,7 @@ Rules are matched against the **action name** you report, not against its argume
 - the `policy:` section of `.steerplane.yml` (with `@guard`)
 - **policies saved in the dashboard or REST API.** When a run starts, the Python and TypeScript SDKs load every active saved policy from `GET /sdk/policy` and check each reported step against it. A step refused by a saved policy names it, e.g. `deny:delete_* (server policy 'no-deletes')`. For a saved `require_approval` rule, pass `approval_callback` (Python) or `policy.approvalCallback` (TypeScript) in code.
 
-If the API can't be reached when the run starts, the run continues with the rules from code and the file. You can test one action against a saved policy with `POST /policies/{id}/evaluate`. The gateway does not apply action rules.
+If the API can't be reached when the run starts, the run continues with the rules from code and the file. You can test one action against a saved policy with `POST /policies/{id}/evaluate`. The gateway applies the same saved policies to the tool calls in model replies (see [Gateway Proxy](#gateway-proxy)).
 
 ---
 
@@ -611,7 +630,8 @@ Database migrations use Alembic. The Docker image runs `alembic upgrade head` wh
 │   action rules       │  │   key check              │
 │   cost, step, time   │  │   model rules            │
 │   loop detection     │  │   cost and request rate  │
-│                      │  │   repeated prompts       │
+│   stream cost stop   │  │   repeated prompts       │
+│   kill check         │  │   action rules on tools  │
 └──────────┬───────────┘  └──────────┬───────────────┘
            ▼                         ▼
 ┌────────────────────────────────────────────────────┐
@@ -706,7 +726,7 @@ MIT — see [LICENSE](LICENSE) for details.
 
 <p align="center">
   <img src="assets/logo.jpg" alt="SteerPlane" width="48" /><br>
-  <b>SteerPlane v1.2.3</b><br>
+  <b>SteerPlane v1.2.4</b><br>
   <a href="https://www.steerplane.com">steerplane.com</a> · <a href="PATENTS.md">Patent Published, pending</a><br>
   <em>"Ship agents. Not incidents."</em>
 </p>

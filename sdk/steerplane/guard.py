@@ -55,6 +55,8 @@ def guard(
     alert_webhook_url: str | None = None,
     detect_loops: bool | None = None,
     auto_instrument: bool | None = None,
+    kill_check_interval_sec: float | None = None,
+    on_kill: Callable | None = None,
 ) -> Callable:
     """
     Guard decorator for agent functions.
@@ -98,13 +100,22 @@ def guard(
             Cost, step, runtime and policy limits still apply. Default True.
             Tool calls recorded by auto_instrument join loop detection only
             when you set this to True yourself.
-        auto_instrument: Check and record calls made through the openai and
-            anthropic Python clients inside the run, with no other code.
+        auto_instrument: Check and record calls made through the openai,
+            anthropic, google-genai and LiteLLM clients, MCP tool calls and
+            threads started inside the run, with no other code.
             Each model call is refused if the run is over a limit, then
             recorded with its real token cost. Tool calls the model asks for
             are checked against the action rules before your code runs them.
             Default True. Set False if you log those calls yourself or use a
             framework integration for the same agent.
+        kill_check_interval_sec: While the run is live and the SteerPlane API
+            is reachable, check this often (seconds) whether it was ended from
+            outside (``steerplane runs kill``). A live model stream is then cut
+            and the next model call, tool call or step refused. Default 2;
+            0 turns it off (the run then learns at its next reported step).
+        on_kill: Called with the run when it is ended from outside, from the
+            background check, e.g. to stop work your agent does without
+            model or tool calls.
 
     Returns:
         Decorated function with guard capabilities.
@@ -126,6 +137,7 @@ def guard(
             _detect_loops = get_with_fallback(detect_loops, "detect_loops", True)
             _loops_set_explicitly = get_with_fallback(detect_loops, "detect_loops", None)
             _auto_on = bool(get_with_fallback(auto_instrument, "auto_instrument", True))
+            _kill_every = get_with_fallback(kill_check_interval_sec, "kill_check_interval_sec", 2.0)
             _enforcement = get_with_fallback(enforcement, "enforcement", "kill")
             _threshold = get_with_fallback(alert_threshold, "alert_threshold", 0.8)
             _timeout = get_with_fallback(alert_timeout_sec, "alert_timeout_sec", 1800)
@@ -169,6 +181,8 @@ def guard(
                 alert_email=_email,
                 alert_webhook_url=_webhook,
                 detect_loops=_detect_loops,
+                kill_check_interval_sec=_kill_every,
+                on_kill=on_kill,
             )
             if _auto_on:
                 _auto.install()
@@ -193,6 +207,7 @@ def guard(
                     run.end(status="failed", error=str(e))
                     raise
                 finally:
+                    run.release_context()
                     if token is not None:
                         _auto.unbind(token)
 
@@ -212,6 +227,7 @@ def guard(
                 run.end(status="failed", error=str(e))
                 raise
             finally:
+                run.release_context()
                 if token is not None:
                     _auto.unbind(token)
 

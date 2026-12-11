@@ -14,6 +14,7 @@ from starlette.background import BackgroundTask
 
 from ..config import settings
 from ..db.database import get_db
+from ..services.gateway_actions import OpenAIStreamGate, ToolGate, openai_tool_names
 from ..services.gateway_service import (
     GatewayService,
     GatewaySession,
@@ -21,6 +22,7 @@ from ..services.gateway_service import (
     calculate_cost,
     cost_for_usage,
     format_usd_limit,
+    gateway_state_store,
     normalize_model_name,
     persist_gateway_request,
 )
@@ -303,6 +305,29 @@ async def chat_completions(request: Request, db: Session = Depends(get_db)):
     else:
         cost = calculate_cost(normalized_model, input_tokens, output_tokens)
 
+    # Action rules: a reply asking for a refused tool is never delivered.
+    refusal = ToolGate(db, gateway_state_store(), api_key.key_hash).check(
+        openai_tool_names(response_data)
+    )
+    if refusal is not None:
+        svc.log_request(
+            api_key,
+            session,
+            model,
+            input_tokens,
+            output_tokens,
+            cost,
+            latency_ms,
+            "blocked",
+            refusal.message,
+            extra_metadata={"refused_tool": refusal.tool, "rule": refusal.rule},
+        )
+        return JSONResponse(
+            status_code=429 if refusal.code == "rate_limited" else 403,
+            content=refusal.payload(session.session_id),
+            headers={"X-SteerPlane-Session-ID": session.session_id},
+        )
+
     # Limits see this request now; the database row is written after the response.
     step_number = svc.record_usage(api_key, session, cost, input_tokens + output_tokens)
     persist = BackgroundTask(
@@ -408,6 +433,8 @@ async def _handle_streaming(
     anthropic_meter = AnthropicStreamUsage() if provider == "anthropic" else None
     translator = StreamTranslator(model, include_usage) if provider == "anthropic" else None
 
+    tool_gate = OpenAIStreamGate(ToolGate(svc.db, gateway_state_store(), api_key.key_hash))
+
     # Pre-compute cost ceiling for mid-stream check
     cost_limit = svc.get_session_cost_limit(api_key, session)
     session_cost_before = svc.get_session_cost(session)
@@ -503,12 +530,32 @@ async def _handle_streaming(
                     stream_state["terminated_mid_stream"] = True
                     break
 
+                # Action rules: a refused tool call is never forwarded.
+                for out in out_lines:
+                    if not out.startswith("data: ") or out[6:].strip() == "[DONE]":
+                        continue
+                    try:
+                        parsed = _json.loads(out[6:])
+                    except ValueError:
+                        continue
+                    if isinstance(parsed, dict) and not tool_gate.filter(parsed):
+                        break
+                if tool_gate.refusal is not None:
+                    yield f"data: {_json.dumps(tool_gate.refusal.payload(session.session_id))}\n\n"
+                    yield "data: [DONE]\n\n"
+                    stream_state["refused"] = True
+                    break
+
                 # Forward the chunk immediately
                 for out in out_lines:
                     stream_state["chunks_forwarded"] += 1
                     yield f"{out}\n\n"
 
-            if translator is not None and not stream_state["terminated_mid_stream"]:
+            if (
+                translator is not None
+                and not stream_state["terminated_mid_stream"]
+                and not stream_state.get("refused")
+            ):
                 yield "data: [DONE]\n\n"
 
         finally:
@@ -531,6 +578,8 @@ async def _handle_streaming(
                 if stream_state["terminated_mid_stream"]
                 else None
             )
+            if stream_state.get("refused") and tool_gate.refusal is not None:
+                status, error_msg = "blocked", tool_gate.refusal.message
 
             svc.log_request(
                 api_key,

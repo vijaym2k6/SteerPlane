@@ -360,3 +360,76 @@ test("the CommonJS copy of the openai client is patched too", async () => {
   );
   assert.equal(state.requests, 1);
 });
+
+// ─── 1.2.4: tool(), mid-stream cost stop, kill from outside ──
+
+import { tool } from "../dist/index.js";
+
+test("tool() checks before the body runs, and counts a model-requested tool once", async () => {
+  const ran = [];
+  const lookup = tool(async (id) => ran.push(["lookup", id]), { name: "lookup_order" });
+  const del = tool(async (id) => ran.push(["delete", id]), { name: "delete_customer" });
+  reply(200, chat(null, { tools: [["lookup_order", { id: 1 }]] }));
+  await assert.rejects(
+    guard(async () => {
+      await ask(openai());
+      await lookup(1); // asked for by the model: already checked
+      await del(2);
+    }, { ...QUIET, policy: { deniedActions: ["delete_*"] } })(),
+    PolicyViolationError
+  );
+  assert.deepEqual(ran, [["lookup", 1]]);
+  assert.deepEqual(actions, ["llm:gpt-4o-mini", "lookup_order"]);
+  await lookup(3); // outside a run
+  assert.deepEqual(ran.at(-1), ["lookup", 3]);
+});
+
+test("a stream is cut once the run passes its cost limit", async () => {
+  const chunk = { id: "c", object: "chat.completion.chunk", created: 0, model: "gpt-4o", choices: [{ index: 0, delta: { content: "word ".repeat(50) } }] };
+  reply(200, null, sse(Array.from({ length: 400 }, () => chunk)));
+  let chunks = 0;
+  let finished = false;
+  await assert.rejects(
+    guard(async () => {
+      const stream = await openai().chat.completions.create({
+        model: "gpt-4o", messages: [{ role: "user", content: "write" }], stream: true,
+      });
+      for await (const _ of stream) chunks++;
+      finished = true;
+    }, { ...QUIET, maxCostUsd: 0.01 })(),
+    CostLimitExceeded
+  );
+  assert.equal(finished, false);
+  assert.ok(chunks > 0 && chunks < 400, String(chunks));
+});
+
+test("a kill from outside cuts a live stream and calls onKill", async () => {
+  const chunk = { id: "c", object: "chat.completion.chunk", created: 0, model: "gpt-4o-mini", choices: [{ index: 0, delta: { content: "x" } }] };
+  // A slow stream: the fake server writes all at once, so slow the reader instead.
+  reply(200, null, sse(Array.from({ length: 3000 }, () => chunk)));
+  const proto = Object.getPrototypeOf(new RunManager({ logToConsole: false }).client);
+  const realGetRun = proto.getRun;
+  const desc = Object.getOwnPropertyDescriptor(proto, "isConnected");
+  let polls = 0;
+  proto.getRun = async () => ({ status: ++polls >= 2 ? "terminated" : "running", error: "stopped by ops" });
+  Object.defineProperty(proto, "isConnected", { get: () => true, configurable: true });
+  const killed = [];
+  let chunks = 0;
+  try {
+    await assert.rejects(
+      guard(async () => {
+        const stream = await ask(openai(), { stream: true });
+        for await (const _ of stream) {
+          chunks++;
+          await new Promise((r) => setTimeout(r, 2));
+        }
+      }, { ...QUIET, killCheckIntervalSec: 0.05, onKill: (r) => killed.push(r) })(),
+      /stopped by ops/
+    );
+  } finally {
+    proto.getRun = realGetRun;
+    Object.defineProperty(proto, "isConnected", desc);
+  }
+  assert.equal(killed.length, 1);
+  assert.ok(chunks < 3000, String(chunks));
+});

@@ -43,7 +43,9 @@ from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
 from ..db.database import get_db
+from ..services.gateway_actions import AnthropicStreamGate, ToolGate, anthropic_tool_names
 from ..services.gateway_service import (
+    gateway_state_store,
     GatewayService,
     cost_for_usage,
     format_usd_limit,
@@ -382,6 +384,29 @@ async def create_message(request: Request, db: Session = Depends(get_db)):
     else:
         cost, input_tokens, output_tokens = 0.0, 0, 0
 
+    # Action rules: a reply asking for a refused tool is never delivered.
+    refusal = ToolGate(db, gateway_state_store(), api_key.key_hash).check(
+        anthropic_tool_names(payload) if isinstance(payload, dict) else []
+    )
+    if refusal is not None:
+        svc.log_request(
+            api_key,
+            session,
+            model,
+            input_tokens,
+            output_tokens,
+            cost,
+            latency_ms,
+            "blocked",
+            refusal.message,
+            extra_metadata={**metadata, "refused_tool": refusal.tool, "rule": refusal.rule},
+        )
+        return anthropic_error(
+            429 if refusal.code == "rate_limited" else 403,
+            "rate_limit_error" if refusal.code == "rate_limited" else "permission_error",
+            f"SteerPlane: {refusal.message}",
+        )
+
     step_number = svc.record_usage(api_key, session, cost, input_tokens + output_tokens)
     persist = BackgroundTask(
         _persist_after_response,
@@ -494,7 +519,8 @@ async def _relay_stream(
     meter = AnthropicStreamUsage(inference_geo=inference_geo)
     cost_limit = svc.get_session_cost_limit(api_key, session)
     session_cost_before = svc.get_session_cost(session)
-    state = {"terminated": False}
+    state = {"terminated": False, "refused": False}
+    tool_gate = AnthropicStreamGate(ToolGate(svc.db, gateway_state_store(), api_key.key_hash))
 
     def handle(event: bytes) -> bytes:
         """Meter one event; return the bytes to send (the event or a stop)."""
@@ -503,6 +529,9 @@ async def _relay_stream(
             meter.observe(payload)
             if isinstance(payload, dict):
                 kinds.add(payload.get("type"))
+            if not tool_gate.allow(payload):
+                state["terminated"] = state["refused"] = True
+                return _stop_event(f"SteerPlane: {tool_gate.refusal.message}")
         if cost_limit and not (kinds & _FINAL_EVENTS):
             total = session_cost_before + cost_for_usage(normalized, meter.usage)
             if total >= cost_limit:
@@ -541,8 +570,16 @@ async def _relay_stream(
                 usage.output_tokens,
                 cost_for_usage(normalized, usage),
                 (time.time() - start_time) * 1000,
-                "terminated" if state["terminated"] else "completed",
-                "Mid-stream cost ceiling exceeded" if state["terminated"] else None,
+                "blocked"
+                if state["refused"]
+                else ("terminated" if state["terminated"] else "completed"),
+                (
+                    tool_gate.refusal.message
+                    if state["refused"]
+                    else "Mid-stream cost ceiling exceeded"
+                )
+                if state["terminated"]
+                else None,
                 extra_metadata={**metadata, **_usage_metadata(usage), "streamed": True},
             )
             try:

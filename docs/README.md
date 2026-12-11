@@ -1,6 +1,6 @@
 # SteerPlane Documentation
 
-Welcome to the SteerPlane v1.2.3 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
+Welcome to the SteerPlane v1.2.4 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
 
 ## Documentation Pages
 
@@ -28,6 +28,16 @@ Welcome to the SteerPlane v1.2.3 documentation. **The safety layer for the AGI e
                                          │   Dashboard   │
                                          └───────────────┘
 ```
+
+## What's New in v1.2.4
+
+- **The gateway applies action rules to tool calls.** When a model reply asks for tools, each tool name is checked against the active saved policies (deny list, allow list, rate limits, approval rules), on the OpenAI route (OpenAI and Claude models) and the Anthropic Messages route, streamed or not. A reply asking for a refused tool is never delivered: the agent gets HTTP 403 or 429 instead, and a streamed reply ends with an error event before the tool call is sent.
+- **Streamed replies stop at the cost limit in the SDKs.** Inside `@guard` / `guard()`, a streamed reply is cut and its connection closed as soon as the run's cost, counting the reply so far, passes `max_cost_usd`. Before, the whole reply was paid for and counted afterwards.
+- **`steerplane runs kill` reaches a live SDK run within about 2 seconds.** The SDK checks in the background while the run is live (`kill_check_interval_sec`, default 2): a live stream is cut, the next model call, tool call or step is refused, and an optional `on_kill` callback runs. Before, the run learned at its next reported step.
+- **More of the agent is checked automatically (Python):** Anthropic `messages.stream()`, Google `google-genai` (`generate_content`, `generate_content_stream`), LiteLLM (`litellm.completion` / `acompletion`, counted once even when it calls the openai client underneath), MCP tool calls (`ClientSession.call_tool`), and calls made in threads started inside the run (`threading.Thread`, `ThreadPoolExecutor`, `run_in_executor`).
+- **`@steerplane.tool` (TypeScript: `tool()`)** checks a tool your code runs before its body runs, even when no model asked for it. A tool the model asked for is checked once, not twice.
+- **The gateway's repeated-prompt check looks back from the newest prompt,** so a loop that starts partway through a session is caught.
+- **Fix:** a run ended from a worker thread no longer stays "active" in the code that started it.
 
 ## What's New in v1.2.3
 

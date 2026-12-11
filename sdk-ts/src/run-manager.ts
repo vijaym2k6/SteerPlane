@@ -73,6 +73,14 @@ export interface RunManagerOptions {
    * still apply. Default true.
    */
   detectLoops?: boolean;
+  /**
+   * While the run is live and the API is reachable, check this often (seconds)
+   * whether it was ended from outside (`steerplane runs kill`). A live model
+   * stream is then cut and the next call refused. Default 2; 0 turns it off.
+   */
+  killCheckIntervalSec?: number;
+  /** Called with the run when it is ended from outside. */
+  onKill?: (run: RunManager) => void;
 }
 
 export class RunManager {
@@ -111,6 +119,11 @@ export class RunManager {
   /** Set when the API reports this run was ended from outside. */
   private remoteTerminationReason: string | null = null;
   private terminationReason: string | null = null;
+  public readonly killCheckIntervalSec: number;
+  private readonly onKill?: (run: RunManager) => void;
+  private killTimer: ReturnType<typeof setInterval> | null = null;
+  /** Tool calls the model asked for and that were checked then (not yet run). */
+  public pendingTools = new Map<string, number>();
 
   constructor(opts: RunManagerOptions = {}) {
     this.agentName = opts.agentName ?? "default_agent";
@@ -125,6 +138,8 @@ export class RunManager {
     this.alertEmail = opts.alertEmail;
     this.alertWebhookUrl = opts.alertWebhookUrl;
     this.detectLoops = opts.detectLoops ?? true;
+    this.killCheckIntervalSec = Math.max(opts.killCheckIntervalSec ?? 2, 0);
+    this.onKill = opts.onKill;
 
     this.client = new SteerPlaneClient(opts.apiUrl, opts.apiKey);
     this.loopDetector = new LoopDetector(opts.loopWindowSize ?? 8);
@@ -160,6 +175,7 @@ export class RunManager {
       this.maxSteps
     );
     await this.loadServerPolicies();
+    this.startKillWatch();
   }
 
   /** Fetch active dashboard/REST policies. Without the API, code rules only. */
@@ -461,8 +477,51 @@ export class RunManager {
     return stepCost;
   }
 
+  private startKillWatch(): void {
+    if (!this.killCheckIntervalSec || !this.client.isConnected) return;
+    let busy = false;
+    this.killTimer = setInterval(async () => {
+      if (busy || this.status !== "running" || this.terminated) return;
+      busy = true;
+      try {
+        const data = (await this.client.getRun(this.runId)) as { status?: string; error?: string } | null;
+        if (data && data.status === "terminated" && !this.terminated) {
+          const reason = String(data.error || "Run terminated from the server");
+          this.remoteTerminationReason = reason;
+          await this.terminate(reason);
+          if (this.logToConsole) console.log(`\n⛔ SteerPlane | Run ended from outside: ${reason}`);
+          try {
+            this.onKill?.(this);
+          } catch (e) {
+            console.warn(`[WARN] onKill callback failed: ${e}`);
+          }
+        }
+      } catch {
+        /* the next check tries again */
+      } finally {
+        busy = false;
+      }
+    }, this.killCheckIntervalSec * 1000);
+    // Never keep the process alive just for this check.
+    (this.killTimer as { unref?: () => void }).unref?.();
+  }
+
+  /** Why the run was ended, in words (null while it runs). */
+  get terminationMessage(): string | null {
+    return this.terminated ? this.terminationReason : null;
+  }
+
+  /** True when limits pause for a person instead of ending the run. */
+  get alertMode(): boolean {
+    return this.enforcement === "alert";
+  }
+
   /** End the run and report final status. */
   async end(status?: string, error?: string): Promise<void> {
+    if (this.killTimer) {
+      clearInterval(this.killTimer);
+      this.killTimer = null;
+    }
     if (["completed", "failed", "terminated"].includes(this.status)) {
       return; // Already ended
     }

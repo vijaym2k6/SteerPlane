@@ -5,6 +5,8 @@ Orchestrates the full run lifecycle:
 start_run → log_step → detect_loop → check_cost → end_run
 """
 
+import functools
+import threading
 import time
 import logging
 from contextvars import Token
@@ -27,6 +29,17 @@ from .exceptions import (
 import sys
 
 logger = logging.getLogger("steerplane")
+
+
+def _locked(method):
+    """Run a RunManager method under the run's lock (steps may come from threads)."""
+
+    @functools.wraps(method)
+    def locked(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return locked
 
 
 def _safe_print(*args, **kwargs):
@@ -76,6 +89,8 @@ class RunManager:
         alert_webhook_url: str | None = None,
         alert_poll_interval_sec: int = 5,
         detect_loops: bool = True,
+        kill_check_interval_sec: float = 2.0,
+        on_kill=None,
     ):
         self.agent_name = agent_name
         self.run_id = run_id or generate_run_id()
@@ -112,6 +127,14 @@ class RunManager:
         self._termination_reason: str | None = None
         self._termination_details: dict | None = None
         self._context_token: Token | None = None
+        # Several threads may report steps for one run.
+        self._lock = threading.RLock()
+        # `steerplane runs kill`: checked in the background while the run is live,
+        # so a live stream is cut and the next call refused within this many
+        # seconds, not only at the next reported step. 0 turns it off.
+        self.kill_check_interval_sec = max(float(kill_check_interval_sec or 0), 0.0)
+        self.on_kill = on_kill
+        self._kill_watch_stop = threading.Event()
         # Set by @guard: track OpenAI/Anthropic calls made inside this run.
         self.auto_instrument = False
         # Whether model-requested tool calls feed the loop detector.
@@ -125,6 +148,7 @@ class RunManager:
         self.status = "running"
         self.start_time = time.time()
         self._context_token = set_active_run(self)
+        self._owner_thread = threading.get_ident()
 
         if self.log_to_console:
             _safe_print("\n>> SteerPlane | Run Started")
@@ -148,6 +172,47 @@ class RunManager:
             max_steps=self.max_steps,
         )
         self._load_server_policies()
+        self._start_kill_watch()
+
+    def _start_kill_watch(self) -> None:
+        connected = getattr(self.client, "is_connected", False)
+        connected = connected() if callable(connected) else connected
+        if not self.kill_check_interval_sec or connected is not True:
+            return
+        watcher = threading.Thread(
+            target=self._watch_for_kill, name=f"steerplane-kill-{self.run_id}", daemon=True
+        )
+        watcher._steerplane_ctx = True  # needs no run context
+        watcher.start()
+
+    def _watch_for_kill(self) -> None:
+        while not self._kill_watch_stop.wait(self.kill_check_interval_sec):
+            if self.status != "running" or self._terminated:
+                return
+            data = self.client.get_run(self.run_id)
+            if not isinstance(data, dict) or data.get("status") != "terminated":
+                continue
+            reason = str(data.get("error") or "Run terminated from the server")
+            with self._lock:
+                if self._terminated:
+                    return
+                self._terminate(
+                    "terminated_from_server",
+                    details={
+                        "error_type": "terminated_from_server",
+                        "current_steps": self.telemetry.step_count,
+                        "total_cost_at_termination": self.cost_tracker.total_cost,
+                        "message": reason,
+                    },
+                )
+            if self.log_to_console:
+                _safe_print(f"\n[STOP] SteerPlane | Run ended from outside: {reason}")
+            if callable(self.on_kill):
+                try:
+                    self.on_kill(self)
+                except Exception as e:  # never let a callback kill the watcher silently
+                    logger.warning(f"[WARN] on_kill callback failed: {e}")
+            return
 
     def _load_server_policies(self) -> None:
         """Fetch active dashboard/REST policies. Without the API, code rules only."""
@@ -180,11 +245,27 @@ class RunManager:
             names = ", ".join(name for name, _ in loaded)
             _safe_print(f"   Server policies: {names}")
 
+    def release_context(self) -> None:
+        """Clear this run as the active run in the context that started it."""
+        if self._context_token is not None:
+            try:
+                reset_active_run(self._context_token)
+            except ValueError:
+                # The token was created in a different context. This happens
+                # whenever a framework starts the run on one thread/context and
+                # ends it on another (LangGraph tool nodes, CrewAI workers,
+                # asyncio tasks). The binding dies with its own context, so
+                # failing to reset it is safe -- but raising here would mask the
+                # real SteerPlaneError that triggered the shutdown.
+                pass
+            self._context_token = None
+
     @property
     def is_terminated(self) -> bool:
         """True once a limit or policy rule has ended this run."""
         return self._terminated
 
+    @_locked
     def check_before_step(
         self,
         action: str | None = None,
@@ -297,6 +378,7 @@ class RunManager:
             )
             raise
 
+    @_locked
     def log_step(
         self,
         action: str,
@@ -548,11 +630,13 @@ class RunManager:
 
         return event
 
+    @_locked
     def end(self, status: str | None = None, error: str | None = None):
         """End the run and report final status."""
         if self.status in ("completed", "failed", "terminated"):
             return  # Already ended
 
+        self._kill_watch_stop.set()
         self.end_time = time.time()
         self.status = status or ("terminated" if self._terminated else "completed")
         duration = self.end_time - self.start_time
@@ -582,18 +666,10 @@ class RunManager:
             error_details=self._termination_details,
         )
 
-        if self._context_token is not None:
-            try:
-                reset_active_run(self._context_token)
-            except ValueError:
-                # The token was created in a different context. This happens
-                # whenever a framework starts the run on one thread/context and
-                # ends it on another (LangGraph tool nodes, CrewAI workers,
-                # asyncio tasks). The binding dies with its own context, so
-                # failing to reset it is safe -- but raising here would mask the
-                # real SteerPlaneError that triggered the shutdown.
-                pass
-            self._context_token = None
+        if threading.get_ident() == getattr(self, "_owner_thread", None):
+            self.release_context()
+        # Ended from another thread (a worker thread hit a limit, or the kill
+        # check): the binding stays until the owner releases it (@guard does).
 
     def _terminate(self, reason: str, details: dict | None = None):
         """Mark run as terminated with detailed context."""
@@ -844,10 +920,10 @@ class RunManager:
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         # If _terminate() already called end(), don't overwrite the status
-        if self.status in ("terminated", "failed", "completed"):
-            return False  # Already finalized
-        if exc_type:
-            self.end(status="failed", error=str(exc_val))
-        else:
-            self.end()
+        if self.status not in ("terminated", "failed", "completed"):
+            if exc_type:
+                self.end(status="failed", error=str(exc_val))
+            else:
+                self.end()
+        self.release_context()
         return False  # Don't suppress exceptions
