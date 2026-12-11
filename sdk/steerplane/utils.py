@@ -4,8 +4,10 @@ SteerPlane SDK — Utilities
 Helper functions for ID generation, timestamps, and formatting.
 """
 
-import uuid
+import socket
 import time
+import uuid
+from urllib.parse import urlsplit, urlunsplit
 from datetime import datetime, timezone
 
 
@@ -70,3 +72,45 @@ def format_duration(seconds: float) -> str:
         hours = int(seconds // 3600)
         minutes = int((seconds % 3600) // 60)
         return f"{hours}h {minutes}m"
+
+
+# ─── localhost on Windows ────────────────────────────────────────────────
+
+_LOOPBACK_PROBE_SEC = 0.5
+_loopback_choice: dict[tuple[str, int], str] = {}
+
+
+def _loopback_open(host: str, port: int) -> bool:
+    try:
+        socket.create_connection((host, port), timeout=_LOOPBACK_PROBE_SEC).close()
+        return True
+    except OSError:
+        return False
+
+
+def resolve_localhost(url: str) -> tuple[str, bool]:
+    """Point an ``http://localhost`` URL at the loopback address that answers.
+
+    ``localhost`` resolves to ``::1`` first, and on Windows each refused address
+    costs about 2 seconds, so a server on 127.0.0.1 (uvicorn's default) took 2 s
+    per new connection and an absent one 4 s. Returns ``(url, reachable)``;
+    ``reachable`` is False only when nothing listens on either address. Other
+    hosts, and https (the certificate names the host), are returned unchanged.
+    """
+    parts = urlsplit(url)
+    if parts.scheme != "http" or (parts.hostname or "").lower() != "localhost":
+        return url, True
+    try:
+        port = parts.port or 80
+    except ValueError:
+        return url, True
+    key = (parts.hostname.lower(), port)
+    host = _loopback_choice.get(key)
+    if host is None or not _loopback_open(host, port):
+        host = next((h for h in ("127.0.0.1", "::1") if _loopback_open(h, port)), None)
+        if host is None:
+            _loopback_choice.pop(key, None)
+            return url, False
+        _loopback_choice[key] = host
+    netloc = f"{host}:{port}" if host == "127.0.0.1" else f"[{host}]:{port}"
+    return urlunsplit(parts._replace(netloc=netloc)), True

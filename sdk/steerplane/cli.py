@@ -15,8 +15,11 @@ Commands:
     claude-code install    Add SteerPlane's hooks to Claude Code
     claude-code uninstall  Remove them again
     claude-code hook       Run by Claude Code itself on each event
-    codex | antigravity | gemini-cli | copilot | opencode | openclaw install
+    codex | antigravity | gemini-cli | copilot | opencode | openclaw | hermes install
                            Add SteerPlane's checks to another coding agent
+    install         Find every coding agent on this machine and add SteerPlane to each
+    hook --name X   Hook command for any tool with Claude-Code-style hooks
+    run -- <cmd>    Start any program with its model calls going through SteerPlane
 """
 
 import json
@@ -39,12 +42,21 @@ except ImportError:
         from .agent_hooks import main as _agent_hooks_main
 
         sys.exit(_agent_hooks_main(["hook", sys.argv[1], *sys.argv[3:]]))
+    if sys.argv[1:2] == ["hook"]:
+        from .agent_hooks import main as _agent_hooks_main
+
+        sys.exit(_agent_hooks_main(["hook", "any", *sys.argv[2:]]))
+    if sys.argv[1:2] == ["run"]:
+        from .everywhere import main as _everywhere_main
+
+        sys.exit(_everywhere_main(sys.argv[1:]))
     print("SteerPlane CLI requires 'click'. Install with:\n  pip install steerplane[cli]")
     sys.exit(1)
 
 import requests
 
 from . import __version__
+from .utils import resolve_localhost
 
 
 def _api_url() -> str:
@@ -64,7 +76,7 @@ def _headers() -> dict:
 
 
 def _get(path: str, params: dict | None = None) -> dict:
-    url = f"{_api_url()}{path}"
+    url = f"{resolve_localhost(_api_url())[0]}{path}"
     try:
         resp = requests.get(url, headers=_headers(), params=params, timeout=10)
         resp.raise_for_status()
@@ -78,7 +90,7 @@ def _get(path: str, params: dict | None = None) -> dict:
 
 
 def _post(path: str, data: dict | None = None) -> dict:
-    url = f"{_api_url()}{path}"
+    url = f"{resolve_localhost(_api_url())[0]}{path}"
     try:
         resp = requests.post(url, headers=_headers(), json=data or {}, timeout=10)
         resp.raise_for_status()
@@ -92,7 +104,7 @@ def _post(path: str, data: dict | None = None) -> dict:
 
 
 def _delete(path: str) -> dict:
-    url = f"{_api_url()}{path}"
+    url = f"{resolve_localhost(_api_url())[0]}{path}"
     try:
         resp = requests.delete(url, headers=_headers(), timeout=10)
         resp.raise_for_status()
@@ -428,6 +440,7 @@ _AGENT_TITLES = {
     "copilot": "GitHub Copilot CLI",
     "opencode": "OpenCode",
     "openclaw": "OpenClaw",
+    "hermes": "Hermes Agent",
 }
 _AGENT_SCOPES = {
     "codex": "user = ~/.codex/hooks.json; project = .codex/hooks.json (Codex asks you to "
@@ -438,6 +451,7 @@ _AGENT_SCOPES = {
     "opencode": "user = ~/.config/opencode/plugin/steerplane.js; "
     "project = .opencode/plugin/steerplane.js.",
     "openclaw": "OpenClaw plugins are always per user.",
+    "hermes": "Hermes plugins are per user (~/.hermes/plugins/steerplane, or $HERMES_HOME).",
 }
 
 
@@ -489,6 +503,8 @@ def _make_agent_group(agent: str):
                 path = agent_hooks.install_opencode(scope, url=url)
             elif agent == "openclaw":
                 path, commands, ran = agent_hooks.install_openclaw(url=url)
+            elif agent == "hermes":
+                path, command, ran = agent_hooks.install_hermes(url=url)
             else:
                 path = agent_hooks.install_command_agent(agent, scope, url=url)
         except (ValueError, OSError) as exc:
@@ -500,6 +516,9 @@ def _make_agent_group(agent: str):
         click.echo(click.style(f"[OK] SteerPlane written to {path}", fg="green"))
         click.echo(f"     Server: {url}")
         _save_key_or_exit(save_key)
+        if agent == "hermes" and not ran:
+            click.echo("hermes isn't on your PATH. Run this to turn the plugin on:")
+            click.echo("  hermes " + " ".join(command))
         if agent == "openclaw" and not ran:
             click.echo("openclaw isn't on your PATH. Run these to load the plugin:")
             for args in commands:
@@ -510,7 +529,7 @@ def _make_agent_group(agent: str):
                 "set plugins.entries.steerplane.config.apiKey in OpenClaw. The OpenClaw plugin "
                 "doesn't read environment variables (OpenClaw's scanner blocks plugins that do)."
             )
-        elif agent != "openclaw" and not save_key and not agent_hooks.load_key():
+        elif agent not in ("openclaw",) and not save_key and not agent_hooks.load_key():
             click.echo(
                 "Next: set STEERPLANE_API_KEY to your SteerPlane key (it starts with "
                 "sk_sp_) where the agent starts, or run this again with --save-key."
@@ -539,6 +558,10 @@ def _make_agent_group(agent: str):
         if agent == "openclaw":
             click.echo("Run: openclaw plugins disable steerplane")
             return
+        if agent == "hermes":
+            path = agent_hooks.uninstall_hermes()
+            click.echo(f"Removed {path}" if path else "No SteerPlane plugin found.")
+            return
         path = agent_hooks.uninstall_command_agent(agent, scope)
         click.echo(f"SteerPlane removed from {path}" if path else "No config file found.")
 
@@ -558,6 +581,100 @@ def _make_agent_group(agent: str):
 
 for _agent in _AGENT_TITLES:
     _make_agent_group(_agent)
+
+
+# ─── every agent at once, any tool, any program ──────────────────────────
+
+
+@cli.command("install")
+@click.option(
+    "--only",
+    multiple=True,
+    type=click.Choice(
+        [
+            "claude-code",
+            "codex",
+            "antigravity",
+            "gemini-cli",
+            "copilot",
+            "opencode",
+            "openclaw",
+            "hermes",
+        ]
+    ),
+    help="Only these agents (repeat the option). Default: every agent found on this machine.",
+)
+@click.option("--url", default=None, help="Your own SteerPlane server, e.g. https://sp.example.com")
+@click.option(
+    "--save-key",
+    is_flag=True,
+    help="Store STEERPLANE_API_KEY from this shell in ~/.steerplane/credentials.json.",
+)
+@click.option("--dry-run", is_flag=True, help="Only show which agents were found.")
+def install_everywhere(only, url, save_key, dry_run):
+    """Find every coding agent on this machine and add SteerPlane to each one."""
+    from . import agent_hooks, everywhere
+
+    if save_key and not dry_run:
+        _save_key_or_exit(True)
+    key = agent_hooks.load_key() if save_key else None
+    results = everywhere.install_all(list(only) or None, url_base=url, dry_run=dry_run, key=key)
+    for r in results:
+        if r.done:
+            click.echo(click.style(f"[OK] {r.agent:<12}", fg="green") + f" {r.where}  ({r.note})")
+        elif r.note == "not installed":
+            click.echo(click.style(f"[ -] {r.agent:<12}", fg="bright_black") + " not installed")
+        elif r.note == "would install":
+            click.echo(f"[..] {r.agent:<12} found at {r.found}")
+        else:
+            click.echo(click.style(f"[X] {r.agent:<12}", fg="red") + f" {r.note}")
+    if not dry_run and not agent_hooks.load_key():
+        click.echo(
+            "Next: set STEERPLANE_API_KEY to your SteerPlane key (it starts with sk_sp_) and "
+            "run this again with --save-key, so every agent has it."
+        )
+    click.echo(
+        "Another tool with Claude-Code-style hooks? Point its PreToolUse hook at: "
+        "steerplane hook --name <tool>.  A tool with no hooks? steerplane run -- <command>"
+    )
+
+
+@cli.command("hook", context_settings={"ignore_unknown_options": True})
+@click.option("--name", default="agent", show_default=True, help="Name its runs show under.")
+@click.option("--url", default=None, help="Hook URL, if you run your own SteerPlane server.")
+def generic_hook_command(name, url):
+    """Hook command for any tool with Claude-Code-style hooks (reads the event on stdin)."""
+    from . import agent_hooks
+
+    out, code, message = agent_hooks.generic_hook(sys.stdin.read(), name, url=url)
+    if out:
+        click.echo(json.dumps(out))
+    if message and code:
+        click.echo(message, err=True)
+    sys.exit(code)
+
+
+@cli.command(
+    "run", context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False}
+)
+@click.option("--name", default=None, help="Name its runs show under (default: the program).")
+@click.argument("command", nargs=-1, type=click.UNPROCESSED, required=True)
+def run_through_gateway(name, command):
+    """Start any program with its model calls going through SteerPlane.
+
+    Sets OPENAI_BASE_URL, ANTHROPIC_BASE_URL and their keys for that program only.
+    Example: steerplane run -- aider --model openai/gpt-4o-mini
+    """
+    from . import everywhere
+
+    args = list(command)
+    if args[:1] == ["--"]:
+        args = args[1:]
+    try:
+        sys.exit(everywhere.run(args, name=name))
+    except ValueError as exc:
+        click.echo(click.style(f"[X] {exc}", fg="red"))
+        sys.exit(1)
 
 
 # ─── Entry point ─────────────────────────────────────────────────────────

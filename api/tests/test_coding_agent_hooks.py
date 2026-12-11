@@ -97,11 +97,14 @@ def _usage(message_id, model="gpt-4o-mini", inp=1000, out=100, session="s1", eve
     }
 
 
-def test_unknown_agent_is_refused(env):
-    answer = _post(env, "not-an-agent", _tool("Bash"), status=404)
+def test_a_malformed_agent_name_is_refused(env):
+    answer = _post(env, "Bad Name!", _tool("Bash"), status=404)
     assert answer["decision"] == "deny"
-    # Claude Code has its own route with its own answer format.
-    assert _post(env, "claude-code-x", _tool("Bash"), status=404)["decision"] == "deny"
+
+
+def test_any_other_tool_can_post_under_its_own_name(env):
+    answer = _post(env, "devin-cli", _tool("Bash", "Bash", ["echo hi"], session="d1"))
+    assert answer == {"decision": None, "reason": ""}
 
 
 @pytest.mark.parametrize("agent", [a for a in CODING_AGENTS if a != "claude-code"])

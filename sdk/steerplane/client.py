@@ -5,12 +5,20 @@ HTTP client that communicates with the SteerPlane API server.
 Handles run lifecycle: start → log steps → end.
 """
 
-import requests
 import logging
+import time
+
+import requests
 
 from .config import get_config
+from .utils import resolve_localhost
 
 logger = logging.getLogger("steerplane")
+
+# An API found unreachable is skipped for this long by every client in the
+# process, so each new @guard run doesn't wait for it again (or warn again).
+OFFLINE_RETRY_SEC = 30.0
+_offline_until: dict[str, float] = {}
 
 
 class SteerPlaneClient:
@@ -29,13 +37,29 @@ class SteerPlaneClient:
         self.session.headers.update(
             {
                 "Content-Type": "application/json",
-                "User-Agent": "SteerPlane-SDK/1.2.2",
+                "User-Agent": "SteerPlane-SDK/1.2.3",
             }
         )
         if self.api_key:
             self.session.headers["Authorization"] = f"Bearer {self.api_key}"
 
         self._api_available = True
+        self._base_url = self.api_url
+        if time.monotonic() < _offline_until.get(self.api_url, 0.0):
+            self._api_available = False
+            return
+        self._base_url, reachable = resolve_localhost(self.api_url)
+        if not reachable:
+            self._go_offline()
+
+    def _go_offline(self) -> None:
+        """Run on local guards only, and tell the user once per retry period."""
+        self._api_available = False
+        _offline_until[self.api_url] = time.monotonic() + OFFLINE_RETRY_SEC
+        logger.warning(
+            f"[WARN] SteerPlane API not reachable at {self.api_url}. "
+            f"Running in offline mode (guards still active, no dashboard data)."
+        )
 
     def _request(self, method: str, path: str, **kwargs) -> dict | None:
         """Make an HTTP request to the API. Returns None if API unavailable."""
@@ -44,7 +68,7 @@ class SteerPlaneClient:
 
         # Statuses that mean "nothing here" for this call rather than a failure.
         quiet_statuses = kwargs.pop("quiet_statuses", ())
-        url = f"{self.api_url}{path}"
+        url = f"{self._base_url}{path}"
         try:
             response = self.session.request(method, url, timeout=5, **kwargs)
             response.raise_for_status()
@@ -54,11 +78,7 @@ class SteerPlaneClient:
             # every subsequent step would pay the full timeout again and stall
             # the agent. Guards keep running locally; alert mode (which checks
             # is_connected) fails closed and terminates.
-            self._api_available = False
-            logger.warning(
-                f"[WARN] SteerPlane API not reachable at {self.api_url}. "
-                f"Running in offline mode (guards still active, no dashboard data)."
-            )
+            self._go_offline()
             return None
         except requests.HTTPError as e:
             # 409 on a step means the run was ended from outside (for example

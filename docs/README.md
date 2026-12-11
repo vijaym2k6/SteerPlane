@@ -1,6 +1,6 @@
 # SteerPlane Documentation
 
-Welcome to the SteerPlane v1.2.2 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
+Welcome to the SteerPlane v1.2.4 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
 
 ## Documentation Pages
 
@@ -28,6 +28,24 @@ Welcome to the SteerPlane v1.2.2 documentation. **The safety layer for the AGI e
                                          │   Dashboard   │
                                          └───────────────┘
 ```
+
+## What's New in v1.2.4
+
+- **The gateway applies action rules to tool calls.** When a model reply asks for tools, each tool name is checked against the active saved policies (deny list, allow list, rate limits, approval rules), on the OpenAI route (OpenAI and Claude models) and the Anthropic Messages route, streamed or not. A reply asking for a refused tool is never delivered: the agent gets HTTP 403 or 429 instead, and a streamed reply ends with an error event before the tool call is sent.
+- **Streamed replies stop at the cost limit in the SDKs.** Inside `@guard` / `guard()`, a streamed reply is cut and its connection closed as soon as the run's cost, counting the reply so far, passes `max_cost_usd`. Before, the whole reply was paid for and counted afterwards.
+- **`steerplane runs kill` reaches a live SDK run within about 2 seconds.** The SDK checks in the background while the run is live (`kill_check_interval_sec`, default 2): a live stream is cut, the next model call, tool call or step is refused, and an optional `on_kill` callback runs. Before, the run learned at its next reported step.
+- **More of the agent is checked automatically (Python):** Anthropic `messages.stream()`, Google `google-genai` (`generate_content`, `generate_content_stream`), LiteLLM (`litellm.completion` / `acompletion`, counted once even when it calls the openai client underneath), MCP tool calls (`ClientSession.call_tool`), and calls made in threads started inside the run (`threading.Thread`, `ThreadPoolExecutor`, `run_in_executor`).
+- **`@steerplane.tool` (TypeScript: `tool()`)** checks a tool your code runs before its body runs, even when no model asked for it. A tool the model asked for is checked once, not twice.
+- **The gateway's repeated-prompt check looks back from the newest prompt,** so a loop that starts partway through a session is caught.
+- **Fix:** a run ended from a worker thread no longer stays "active" in the code that started it.
+
+## What's New in v1.2.3
+
+- **Secrets in written content are caught on your machine.** Coding-agent hooks scan what a write or edit puts in a file and send only the names of matched rules (never the content), so a server's secret guard can refuse it.
+- **Codex, Gemini CLI and OpenCode can wait for a person.** On a server that supports it, a call that needs approval waits up to 60 seconds for an answer on the Approvals page instead of being refused at once.
+- **OpenClaw sends its workspace folder**, so write-folder limits work with relative paths.
+- **Antigravity and OpenCode hooks send the working folder.** With a write-folder limit on SteerPlane Cloud, Antigravity was refused every file write (it sends full paths and the folder was unknown), and OpenCode was refused writes it sent as full paths. Both now send their folder, like Codex, Gemini CLI and Copilot CLI.
+- **`http://localhost` is fast on Windows.** `localhost` resolves to IPv6 first, and Windows waits about 2 seconds on each refused address: every `@guard` run waited about 4 s with no server running, and about 2 s per connection to a server on 127.0.0.1 (uvicorn's default), which made every self-hosted coding-agent hook call about 3 s. The SDK, hooks and CLI now use the loopback address that answers, and an unreachable API is skipped for 30 s instead of being waited on by every run.
 
 ## What's New in v1.2.2
 

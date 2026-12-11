@@ -37,6 +37,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from .utils import resolve_localhost
+
 DEFAULT_HOOK_URL = "https://cloud-api.steerplane.com/hooks/claude-code"
 HOOK_COMMAND = "steerplane claude-code hook"
 
@@ -228,7 +230,7 @@ def collect_usage(event: dict) -> tuple[list[dict], dict]:
 def post_event(body: dict, key: str, url: str | None = None) -> dict:
     """Send one event; returns the server's answer. Raises on any failure."""
     request = urllib.request.Request(
-        url or hook_url(),
+        resolve_localhost(url or hook_url())[0],
         data=json.dumps(body).encode("utf-8"),
         headers={
             "Content-Type": "application/json",

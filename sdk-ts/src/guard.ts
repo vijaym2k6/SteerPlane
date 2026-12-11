@@ -35,6 +35,10 @@ export interface GuardOptions {
    * against the policy. Default true. Set false if you log model calls yourself.
    */
   autoInstrument?: boolean;
+  /** See RunManagerOptions.killCheckIntervalSec. Default 2 seconds. */
+  killCheckIntervalSec?: number;
+  /** Called with the run when it is ended from outside. */
+  onKill?: (run: RunManager) => void;
 }
 
 export function guard<TArgs extends unknown[], TResult>(
@@ -60,6 +64,8 @@ export function guard<TArgs extends unknown[], TResult>(
       alertEmail: opts.alertEmail,
       alertWebhookUrl: opts.alertWebhookUrl,
       detectLoops: opts.detectLoops,
+      killCheckIntervalSec: opts.killCheckIntervalSec,
+      onKill: opts.onKill,
     });
 
     if (opts.autoInstrument ?? true) {

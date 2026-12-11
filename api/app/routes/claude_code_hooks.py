@@ -37,6 +37,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -447,7 +448,7 @@ def handle_event(request: Request, db: Session, payload: Any, agent: str) -> tup
     if not api_key:
         return event, Decision("deny", "this SteerPlane key is invalid or was revoked.")
 
-    source = agent.replace("-", "_")
+    source = re.sub(r"[^a-z0-9_]", "_", agent)
     raw_session = payload.get("session_id")
     session = svc.resolve_session(api_key, raw_session if isinstance(raw_session, str) else "")
     _label_run(svc, api_key, session, agent)
@@ -539,6 +540,9 @@ async def claude_code_hook(request: Request, db: Session = Depends(get_db)):
     return JSONResponse(_reply(event, decision))
 
 
+_AGENT_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
+
+
 @router.post("/{agent}")
 async def coding_agent_hook(agent: str, request: Request, db: Session = Depends(get_db)):
     """Answer one hook event from another coding agent.
@@ -556,7 +560,9 @@ async def coding_agent_hook(agent: str, request: Request, db: Session = Depends(
     The answer is ``{"decision": "deny" | "ask" | null, "reason": "..."}``.
     """
     agent = agent.strip().lower()
-    if agent not in CODING_AGENTS or agent == "claude-code":
+    # Any other tool may post the same shape under its own name
+    # (``steerplane hook --name <tool>``), so a new agent needs no server change.
+    if agent == "claude-code" or not (agent in CODING_AGENTS or _AGENT_NAME.fullmatch(agent)):
         return JSONResponse(
             {
                 "decision": "deny",

@@ -135,15 +135,16 @@ class GatewayLoopDetector:
         if len(set(recent)) == 1:
             return True, f"Same prompt repeated {self._min_repetitions} times"
 
+        # Anchored at the newest prompt, so a loop that starts partway through
+        # the window is still caught.
         window = history[-self._window_size :]
-        for pattern_len in range(1, len(window) // 2 + 1):
-            pattern = window[:pattern_len]
-            reps = 0
-            for idx in range(0, len(window) - pattern_len + 1, pattern_len):
-                if window[idx : idx + pattern_len] == pattern:
-                    reps += 1
-                else:
-                    break
+        n = len(window)
+        for pattern_len in range(1, n // self._min_repetitions + 1):
+            pattern = window[n - pattern_len :]
+            reps, idx = 0, n
+            while idx - pattern_len >= 0 and window[idx - pattern_len : idx] == pattern:
+                reps += 1
+                idx -= pattern_len
             if reps >= self._min_repetitions:
                 return True, (f"Repeating pattern of length {pattern_len} detected ({reps} reps)")
 
@@ -266,6 +267,13 @@ class SessionTracker:
 
 
 _state_store = build_state_store()
+
+
+def gateway_state_store() -> StateStore:
+    """The store gateway limits use (memory, or Redis when REDIS_URL is set)."""
+    return _state_store
+
+
 _loop_detector = GatewayLoopDetector(_state_store)
 _session_tracker = SessionTracker(_state_store, settings.GATEWAY_SESSION_IDLE_SEC)
 

@@ -25,9 +25,10 @@ Usage:
     run.end()
 """
 
-__version__ = "1.2.2"
+__version__ = "1.2.4"
 
 from .guard import guard, SteerPlane
+from .tools import tool
 from .runtime_context import get_active_run
 from .run_manager import RunManager
 from .loop_detector import LoopDetector, detect_loop
@@ -50,6 +51,7 @@ __all__ = [
     # Main APIs
     "guard",
     "SteerPlane",
+    "tool",
     "get_active_run",
     # Core classes
     "RunManager",
