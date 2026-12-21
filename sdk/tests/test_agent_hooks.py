@@ -693,3 +693,103 @@ def test_openclaw_plugin_sends_the_workspace_folder(tmp_path):
     bodies = json.loads(out.stdout.strip().splitlines()[-1])
     assert [b["cwd"] for b in bodies] == ["C:/ws", "C:/ws", ""]
     assert bodies[0]["steerplane_content_findings"] == []
+
+
+# ─── Cursor ──────────────────────────────────────────────────────────────
+
+
+def _cursor(event, **extra):
+    return {
+        "conversation_id": "c1",
+        "generation_id": "g1",
+        "model": "gpt-5",
+        "hook_event_name": event,
+        "workspace_roots": ["/work/shop"],
+        **extra,
+    }
+
+
+def test_cursor_tool_call_is_checked_and_blocked(server):
+    server.answer = {"decision": "deny", "reason": "SteerPlane: no"}
+    out, code = ah.cursor_handle(
+        _cursor("preToolUse", tool_name="Shell", tool_input={"command": "rm -rf x"}), URL
+    )
+    assert out == {
+        "permission": "deny",
+        "user_message": "SteerPlane: no",
+        "agent_message": "SteerPlane: no",
+    }
+    assert code == 0
+    sent = server.bodies[-1]
+    assert sent["hook_event_name"] == "PreToolUse" and sent["session_id"] == "c1"
+    assert sent["tool_name"] == "Shell" and sent["steerplane_tool_alias"] == "Bash"
+    assert sent["steerplane_arguments"] == ["rm -rf x"] and sent["cwd"] == "/work/shop"
+    assert sent["steerplane_can_ask"] is False
+
+
+def test_cursor_no_objection_never_says_allow(server):
+    out, _ = ah.cursor_handle(_cursor("preToolUse", tool_name="Read", tool_input={}), URL)
+    assert out == {}  # "allow" could skip Cursor's own question to its user
+
+
+def test_cursor_ask_is_refused_because_cursor_does_not_enforce_it(server):
+    server.answer = {"decision": "ask", "reason": "SteerPlane: check"}
+    out, _ = ah.cursor_handle(_cursor("preToolUse", tool_name="Shell", tool_input={}), URL)
+    assert out["permission"] == "deny"
+
+
+def test_cursor_mcp_tool_alias():
+    assert ah.tool_alias("cursor", "MCP:pay_vendor") == "mcp__cursor__pay_vendor"
+
+
+def test_cursor_prompt_refused_when_stopped(server):
+    server.answer = {"decision": "deny", "reason": "SteerPlane: stopped"}
+    out, _ = ah.cursor_handle(_cursor("beforeSubmitPrompt", prompt="hi"), URL)
+    assert out == {"continue": False, "user_message": "SteerPlane: stopped"}
+    assert "hi" not in json.dumps(server.bodies[-1])
+
+
+def test_cursor_stop_sends_tokens_without_counting_cache_twice(server):
+    ah.cursor_handle(
+        _cursor(
+            "stop",
+            status="completed",
+            loop_count=0,
+            input_tokens=1000,
+            output_tokens=50,
+            cache_read_tokens=700,
+            cache_write_tokens=200,
+        ),
+        URL,
+    )
+    assert server.bodies[-1]["steerplane_usage"] == [
+        {
+            "message_id": "cursor:g1:0",
+            "model": "gpt-5",
+            "input_tokens": 100,
+            "output_tokens": 50,
+            "cache_read_input_tokens": 700,
+            "cache_creation_input_tokens": 200,
+        }
+    ]
+
+
+def test_cursor_unreadable_event_and_byte_order_mark(server):
+    assert ah.run_hook("cursor", "not json", url=URL)["permission"] == "deny"
+    event = json.dumps(_cursor("preToolUse", tool_name="Read", tool_input={}))
+    assert ah.run_hook("cursor", "\ufeff" + event, url=URL) == {}
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_cursor_install_keeps_other_hooks_and_fails_closed(tmp_path, windows):
+    path = tmp_path / ".cursor" / "hooks.json"
+    path.parent.mkdir()
+    path.write_text('{"version": 1, "hooks": {"stop": [{"command": "./mine.sh"}]}}')
+    for _ in range(2):  # installing twice must not add a second copy
+        ah.install_command_agent("cursor", "project", tmp_path, url="http://h/x", windows=windows)
+    data = json.loads(path.read_text())
+    assert data["version"] == 1 and len(data["hooks"]["stop"]) == 2
+    (tool,) = data["hooks"]["preToolUse"]
+    assert tool["failClosed"] is True and tool["command"].startswith("&" if windows else '"')
+    ah.uninstall_command_agent("cursor", "project", tmp_path)
+    assert json.loads(path.read_text())["hooks"] == {"stop": [{"command": "./mine.sh"}]}

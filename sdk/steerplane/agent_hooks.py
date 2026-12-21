@@ -12,6 +12,7 @@ Command-hook agents (this module is the hook):
 * ``antigravity``  Google Antigravity (CLI, IDE, app)  ~/.gemini/config/hooks.json or .agents/hooks.json
 * ``gemini-cli``   Google Gemini CLI             ~/.gemini/settings.json or .gemini/settings.json
 * ``copilot``      GitHub Copilot CLI            ~/.copilot/hooks/steerplane.json or .github/hooks/
+* ``cursor``       Cursor                        ~/.cursor/hooks.json or .cursor/hooks.json
 
 Plugin agents (``install`` writes a small plugin that calls the server itself):
 ``opencode`` and ``openclaw`` (JavaScript) and ``hermes`` (Python, Hermes Agent).
@@ -48,7 +49,7 @@ from . import content_scan
 from .utils import resolve_localhost
 
 DEFAULT_SERVER = "https://cloud-api.steerplane.com"
-COMMAND_AGENTS = ("codex", "antigravity", "gemini-cli", "copilot")
+COMMAND_AGENTS = ("codex", "antigravity", "gemini-cli", "copilot", "cursor")
 PLUGIN_AGENTS = ("opencode", "openclaw", "hermes")
 AGENTS = COMMAND_AGENTS + PLUGIN_AGENTS
 _TIMEOUT_SEC = 8
@@ -111,6 +112,20 @@ TOOL_ALIASES: dict[str, dict[str, str]] = {
     },
     # Copilot's "PreToolUse" (PascalCase) payload already uses Claude Code names.
     "copilot": {},
+    "cursor": {
+        "Shell": "Bash",
+        "Read": "Read",
+        "Write": "Write",
+        "StrReplace": "Edit",
+        "EditNotebook": "NotebookEdit",
+        "Delete": "Delete",
+        "Grep": "Grep",
+        "Glob": "Glob",
+        "Task": "Agent",
+        "WebFetch": "WebFetch",
+        "WebSearch": "WebSearch",
+        "TodoWrite": "TodoWrite",
+    },
     "opencode": {
         "bash": "Bash",
         "read": "Read",
@@ -260,6 +275,8 @@ def tool_alias(agent: str, tool: str, tool_input: Any = None) -> str:
         server, name = tool_input.get("ServerName"), tool_input.get("ToolName")
         if isinstance(server, str) and isinstance(name, str):
             return f"mcp__{server}__{name}"
+    if agent == "cursor" and tool.startswith("MCP:"):
+        return f"mcp__cursor__{tool[4:]}"
     return TOOL_ALIASES.get(agent, {}).get(tool, "")
 
 
@@ -879,11 +896,95 @@ def copilot_handle(event: dict, url: str) -> tuple[dict | None, int]:
     return None, 0
 
 
+# ─── Cursor ──────────────────────────────────────────────────────────────
+
+
+def cursor_usage(event: dict) -> list[dict]:
+    """Token counts of one Cursor turn, from its ``stop`` event.
+
+    ``input_tokens`` includes what was read from and written to the cache, so
+    only the rest is counted as new input.
+    """
+    model, turn = event.get("model"), event.get("generation_id")
+    if not (isinstance(model, str) and model and isinstance(turn, str) and turn):
+        return []
+    read, written = _count(event.get("cache_read_tokens")), _count(event.get("cache_write_tokens"))
+    total, output = _count(event.get("input_tokens")), _count(event.get("output_tokens"))
+    if not (total or output):
+        return []
+    return [
+        {
+            "message_id": f"cursor:{turn}:{_count(event.get('loop_count'))}",
+            "model": model,
+            "input_tokens": max(total - read - written, 0),
+            "output_tokens": output,
+            "cache_read_input_tokens": read,
+            "cache_creation_input_tokens": written,
+        }
+    ]
+
+
+def _cursor_deny(reason: str) -> dict:
+    return {"permission": "deny", "user_message": reason, "agent_message": reason}
+
+
+def cursor_handle(event: dict, url: str) -> tuple[dict | None, int]:
+    """Cursor events. "No objection" is ``{}``, never "allow": that way Cursor
+    still asks its user wherever it normally would."""
+    name = event.get("hook_event_name")
+    session = str(event.get("conversation_id") or event.get("session_id") or "")
+    roots = event.get("workspace_roots")
+    folder = roots[0] if isinstance(roots, list) and roots and isinstance(roots[0], str) else ""
+    if name == "preToolUse":
+        tool = str(event.get("tool_name") or "")
+        tool_input = event.get("tool_input")
+        verdict = ask_server(
+            {
+                "hook_event_name": "PreToolUse",
+                "session_id": session,
+                "tool_name": tool,
+                "steerplane_tool_alias": tool_alias("cursor", tool),
+                "steerplane_arguments": extract_arguments(tool, tool_input),
+                "steerplane_content_findings": content_scan.content_findings(tool_input),
+                "cwd": folder or event.get("cwd"),
+                # Cursor accepts "ask" from this event but doesn't enforce it.
+                "steerplane_can_ask": False,
+                "steerplane_wait_sec": APPROVAL_WAIT_SEC,
+            },
+            url,
+            timeout=_TOOL_TIMEOUT_SEC,
+        )
+        if verdict.decision is None:
+            return {}, 0
+        reason = verdict.reason
+        if verdict.decision == "ask":
+            reason += " Cursor hooks can't ask a person to approve a call, so it was refused."
+        return _cursor_deny(reason), 0
+    if name == "beforeSubmitPrompt":
+        verdict = ask_server(
+            {"hook_event_name": "UserPromptSubmit", "session_id": session, "cwd": folder}, url
+        )
+        if verdict.decision and not verdict.unreachable:
+            return {"continue": False, "user_message": verdict.reason}, 0
+        return {}, 0
+    if name in ("stop", "sessionEnd"):
+        body = {
+            "hook_event_name": "Stop" if name == "stop" else "SessionEnd",
+            "session_id": session,
+        }
+        items = cursor_usage(event) if name == "stop" else []
+        if items:
+            body["steerplane_usage"] = items
+        ask_server(body, url)
+    return {}, 0
+
+
 HANDLERS: dict[str, Callable[[dict, str], tuple[dict | None, int]]] = {
     "codex": codex_handle,
     "antigravity": antigravity_handle,
     "gemini-cli": gemini_handle,
     "copilot": copilot_handle,
+    "cursor": cursor_handle,
 }
 
 
@@ -911,17 +1012,20 @@ def _fail_safe_reply(agent: str, event: dict, reason: str) -> dict | None:
         )
     if agent == "copilot" and event.get("hook_event_name") == "PreToolUse":
         return {"permissionDecision": "deny", "permissionDecisionReason": reason}
+    if agent == "cursor":
+        return _cursor_deny(reason) if event.get("hook_event_name") == "preToolUse" else {}
     return None
 
 
 def run_hook(agent: str, stdin_text: str, url: str | None = None) -> dict | None:
     """Handle one hook event; returns the JSON to print, or None for no output."""
     try:
-        event = json.loads(stdin_text or "{}")
+        # Windows PowerShell can put a byte order mark before the event it pipes in.
+        event = json.loads((stdin_text or "{}").lstrip("\ufeff"))
     except ValueError:
         event = None
     if not isinstance(event, dict):
-        tool_event = "BeforeTool" if agent == "gemini-cli" else "PreToolUse"
+        tool_event = {"gemini-cli": "BeforeTool", "cursor": "preToolUse"}.get(agent, "PreToolUse")
         return _fail_safe_reply(
             agent,
             {"hook_event_name": tool_event, "hookEventName": "PreToolUse"},
@@ -1005,6 +1109,8 @@ def config_path(agent: str, scope: str, project_dir: str | os.PathLike = ".") ->
             copilot_home = Path(os.getenv("COPILOT_HOME") or home / ".copilot")
             return copilot_home / "hooks" / "steerplane.json"
         return project / ".github" / "hooks" / "steerplane.json"
+    if agent == "cursor":
+        return (home if scope == "user" else project) / ".cursor" / "hooks.json"
     raise ValueError(f"no config file for {agent}")
 
 
@@ -1088,6 +1194,18 @@ def copilot_file(url: str) -> dict:
     }
 
 
+def cursor_block(url: str, windows: bool) -> dict:
+    # Cursor runs hook commands with PowerShell on Windows and a POSIX shell elsewhere.
+    command = powershell_command("cursor", url) if windows else posix_command("cursor", url)
+    return {
+        # failClosed: a hook that crashes, times out or answers nothing blocks the call.
+        "preToolUse": [{"command": command, "timeout": _TOOL_TIMEOUT_SEC + 15, "failClosed": True}],
+        "beforeSubmitPrompt": [{"command": command, "timeout": 15}],
+        "stop": [{"command": command, "timeout": 15}],
+        "sessionEnd": [{"command": command, "timeout": 15}],
+    }
+
+
 def install_command_agent(
     agent: str,
     scope: str = "user",
@@ -1115,6 +1233,11 @@ def install_command_agent(
         for event, groups in gemini_block(url, windows).items():
             hooks[event] = _strip_ours(hooks.get(event)) + groups
         data["hooks"] = hooks
+    elif agent == "cursor":
+        hooks = dict(data.get("hooks") or {})
+        for event, handlers in cursor_block(url, windows).items():
+            hooks[event] = _strip_ours(hooks.get(event)) + handlers
+        data = {"version": 1, **data, "hooks": hooks}
     else:
         raise ValueError(f"{agent} isn't a command-hook agent")
     _write_json(path, data)
@@ -2077,7 +2200,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.flush()
         return 0  # exit codes mean "block" to some agents; the JSON decides instead
     print(
-        "usage: python -m steerplane.agent_hooks hook <codex|antigravity|gemini-cli|copilot>"
+        "usage: python -m steerplane.agent_hooks hook <codex|antigravity|gemini-cli|copilot|cursor>"
         " [--url URL]\n       python -m steerplane.agent_hooks hook any --name <tool> [--url URL]"
     )
     return 2

@@ -25,6 +25,7 @@ CODING_AGENTS = (
     "openclaw",
     "gemini-cli",
     "copilot",
+    "cursor",
     "hermes",
 )
 SHARED_HOOK_POLICY_PREFIX = "coding-agents"

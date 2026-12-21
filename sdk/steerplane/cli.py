@@ -15,7 +15,7 @@ Commands:
     claude-code install    Add SteerPlane's hooks to Claude Code
     claude-code uninstall  Remove them again
     claude-code hook       Run by Claude Code itself on each event
-    codex | antigravity | gemini-cli | copilot | opencode | openclaw | hermes install
+    codex | antigravity | gemini-cli | copilot | cursor | opencode | openclaw | hermes install
                            Add SteerPlane's checks to another coding agent
     install         Find every coding agent on this machine and add SteerPlane to each
     hook --name X   Hook command for any tool with Claude-Code-style hooks
@@ -36,9 +36,13 @@ except ImportError:
         from .claude_code import main as _claude_code_main
 
         sys.exit(_claude_code_main(sys.argv[2:]))
-    if sys.argv[1:2] in (["codex"], ["antigravity"], ["gemini-cli"], ["copilot"]) and sys.argv[
-        2:3
-    ] == ["hook"]:
+    if sys.argv[1:2] in (
+        ["codex"],
+        ["antigravity"],
+        ["gemini-cli"],
+        ["copilot"],
+        ["cursor"],
+    ) and sys.argv[2:3] == ["hook"]:
         from .agent_hooks import main as _agent_hooks_main
 
         sys.exit(_agent_hooks_main(["hook", sys.argv[1], *sys.argv[3:]]))
@@ -438,6 +442,7 @@ _AGENT_TITLES = {
     "antigravity": "Google Antigravity (CLI, IDE and app)",
     "gemini-cli": "Google Gemini CLI",
     "copilot": "GitHub Copilot CLI",
+    "cursor": "Cursor",
     "opencode": "OpenCode",
     "openclaw": "OpenClaw",
     "hermes": "Hermes Agent",
@@ -448,6 +453,7 @@ _AGENT_SCOPES = {
     "antigravity": "user = ~/.gemini/config/hooks.json; project = .agents/hooks.json.",
     "gemini-cli": "user = ~/.gemini/settings.json; project = .gemini/settings.json.",
     "copilot": "user = ~/.copilot/hooks/steerplane.json; project = .github/hooks/steerplane.json.",
+    "cursor": "user = ~/.cursor/hooks.json; project = .cursor/hooks.json.",
     "opencode": "user = ~/.config/opencode/plugin/steerplane.js; "
     "project = .opencode/plugin/steerplane.js.",
     "openclaw": "OpenClaw plugins are always per user.",
@@ -565,7 +571,7 @@ def _make_agent_group(agent: str):
         path = agent_hooks.uninstall_command_agent(agent, scope)
         click.echo(f"SteerPlane removed from {path}" if path else "No config file found.")
 
-    if agent in ("codex", "antigravity", "gemini-cli", "copilot"):
+    if agent in ("codex", "antigravity", "gemini-cli", "copilot", "cursor"):
 
         @group.command("hook", help=f"Run by {_AGENT_TITLES[agent]} on each hook event.")
         @click.option("--url", default=None, help="Hook URL (written by install).")
@@ -597,6 +603,7 @@ for _agent in _AGENT_TITLES:
             "antigravity",
             "gemini-cli",
             "copilot",
+            "cursor",
             "opencode",
             "openclaw",
             "hermes",
