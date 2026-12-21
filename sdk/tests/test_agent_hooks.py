@@ -9,8 +9,9 @@ OpenCode 1.19.5, OpenClaw 2026.12.3).
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
+import sys
+import shutil
 import urllib.error
 
 import pytest
@@ -793,3 +794,113 @@ def test_cursor_install_keeps_other_hooks_and_fails_closed(tmp_path, windows):
     assert tool["failClosed"] is True and tool["command"].startswith("&" if windows else '"')
     ah.uninstall_command_agent("cursor", "project", tmp_path)
     assert json.loads(path.read_text())["hooks"] == {"stop": [{"command": "./mine.sh"}]}
+
+
+def _reply(*tools, text=""):
+    content = [{"type": "text", "text": text}] if text else []
+    content += [{"type": "tool_use", "name": t, "input": {"path": "x"}} for t in tools]
+    return json.dumps({"role": "assistant", "message": {"content": content}}) + "\n"
+
+
+_USER = (
+    json.dumps({"role": "user", "message": {"content": [{"type": "text", "text": "go"}]}}) + "\n"
+)
+
+
+def _tokens(item):
+    return item["input_tokens"] + item["cache_read_input_tokens"]
+
+
+def test_cursor_estimate_counts_replies_not_parallel_tool_calls(tmp_path):
+    path, state = tmp_path / "t.jsonl", {}
+    path.write_text(_USER + _reply("Read", "Read", "Read"))
+    event = _cursor("preToolUse", tool_name="Shell", tool_input={}, transcript_path=str(path))
+    got = [_tokens(ah.cursor_turn_estimate(event, state, {"input": 1000})) for _ in range(3)]
+    assert all(1000 <= n < 1100 for n in got)  # three calls, one model reply
+    path.write_text(path.read_text() + _reply("Shell"))
+    assert 2000 <= _tokens(ah.cursor_turn_estimate(event, state, {"input": 1000})) < 2200
+
+
+def test_cursor_estimate_without_a_transcript_counts_every_call(monkeypatch, tmp_path):
+    monkeypatch.setattr(ah.Path, "home", lambda: tmp_path)
+    state, event = {}, _cursor("preToolUse", tool_name="Shell", tool_input={})
+    got = [_tokens(ah.cursor_turn_estimate(event, state, {})) for _ in range(3)]
+    assert got == pytest.approx([20_000, 40_000, 60_000], abs=5)
+
+
+def test_cursor_estimate_starts_again_each_turn(tmp_path):
+    path, state = tmp_path / "t.jsonl", {}
+    path.write_text(_USER + _reply("Shell"))
+    event = _cursor("preToolUse", tool_name="Shell", tool_input={}, transcript_path=str(path))
+    ah.cursor_turn_estimate(event, state, {"input": 1000})
+    rates = ah.cursor_learn(
+        {**event, "input_tokens": 6000, "output_tokens": 40, "cache_read_tokens": 3000}, state, {}
+    )
+    assert rates == {"input": pytest.approx(6000, abs=20), "cached": 0.5, "output": 40}
+    path.write_text(path.read_text() + _USER + _reply("Shell"))
+    item = ah.cursor_turn_estimate({**event, "generation_id": "g2"}, state, rates)
+    assert _tokens(item) == pytest.approx(6000, abs=60)  # only this turn
+    assert item["cache_read_input_tokens"] == pytest.approx(3000, abs=60)
+
+
+def test_cursor_estimate_counts_a_file_it_read(tmp_path):
+    big = tmp_path / "big.txt"
+    big.write_text("x" * 40_000)
+    state = {}
+    monkey = {"transcript_path": str(tmp_path / "none.jsonl"), "tool_name": "Read"}
+    event = _cursor("preToolUse", tool_input={"file_path": str(big)}, **monkey)
+    first = _tokens(ah.cursor_turn_estimate(event, state, {"input": 1000}))
+    second = _tokens(ah.cursor_turn_estimate(event, state, {"input": 1000}))
+    assert first == pytest.approx(1000, abs=2) and second == pytest.approx(12_000, abs=5)
+
+
+def test_cursor_transcript_name_is_checked(monkeypatch, tmp_path):
+    monkeypatch.setattr(ah.Path, "home", lambda: tmp_path)
+    for bad in ("..", "../../x", "*", ""):
+        assert ah.cursor_transcript({"conversation_id": bad}) is None
+
+
+def test_cursor_sends_the_estimate_and_waits_for_a_person(monkeypatch, server, tmp_path):
+    monkeypatch.setattr(ah, "steerplane_dir", lambda: tmp_path)
+    monkeypatch.setattr(ah.Path, "home", lambda: tmp_path)
+    ah.cursor_handle(_cursor("preToolUse", tool_name="Shell", tool_input={"command": "ls"}), URL)
+    sent = server.bodies[-1]
+    assert sent["steerplane_turn_estimate"][0]["model"] == "gpt-5"
+    assert sent["steerplane_wait_sec"] == 300 and sent["steerplane_can_ask"] is False
+    assert "steerplane_usage" not in sent  # an estimate is never recorded as real usage
+    hook = ah.cursor_block("http://h/x", True)["preToolUse"][0]
+    assert hook["timeout"] > 315  # Cursor must outlast the wait
+
+
+def test_cursor_windows_folder(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(ah, "steerplane_dir", lambda: tmp_path)
+    event = _cursor("preToolUse", tool_name="Read", tool_input={})
+    ah.cursor_handle({**event, "workspace_roots": ["/C:/work/shop"]}, URL)
+    assert server.bodies[-1]["cwd"] == "C:/work/shop"
+
+
+def test_the_hook_starts_without_loading_the_sdk():
+    code = "import sys; print('requests' in sys.modules, 'steerplane.guard' in sys.modules)"
+    probe = (
+        "import runpy, sys, atexit; atexit.register(lambda: print('requests' in sys.modules));"
+        "sys.argv=['-m']; sys.orig_argv=['python','-m','steerplane.agent_hooks','hook'];"
+        "import steerplane"
+    )
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
+    assert out.stdout.strip() == "False", out.stderr
+    out = subprocess.run(
+        [sys.executable, "-c", "import steerplane; steerplane.guard; " + code],
+        capture_output=True,
+        text=True,
+    )
+    assert out.stdout.strip() == "True True", out.stderr
+
+
+def test_cursor_does_not_learn_from_a_cancelled_turn(tmp_path):
+    path, state, rates = tmp_path / "t.jsonl", {}, {"input": 20_000, "cached": 0.9, "output": 100}
+    path.write_text(_USER + _reply("Shell"))
+    event = _cursor("preToolUse", tool_name="Shell", tool_input={}, transcript_path=str(path))
+    ah.cursor_turn_estimate(event, state, rates)
+    end = {**event, "status": "aborted", "input_tokens": 500, "output_tokens": 1}
+    assert ah.cursor_learn(end, state, rates) == rates
+    assert "base" not in state and "turn" not in state and state["offset"] > 0

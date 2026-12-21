@@ -57,6 +57,9 @@ _TIMEOUT_SEC = 8
 # holds the call for an answer on its Approvals page, for up to this long.
 APPROVAL_WAIT_SEC = 60
 _TOOL_TIMEOUT_SEC = APPROVAL_WAIT_SEC + 15
+# Cursor lets a hook run longer, so its calls can wait for a person for up to
+# 5 minutes (as long as the key's own setting allows).
+_CURSOR_WAIT_SEC = 300
 _SHORT_TIMEOUT_SEC = 2.5  # Codex gives SessionEnd hooks 3 seconds at most
 _ARG_CAP = 500
 _MAX_ARGUMENTS = 8
@@ -924,6 +927,120 @@ def cursor_usage(event: dict) -> list[dict]:
     ]
 
 
+# What one Cursor model call looks like until this machine has seen a finished
+# turn (measured on Cursor 3.35: about 20,000 tokens in, most of them cached).
+_CURSOR_RATES = "_last-turn"
+_CURSOR_FIRST_GUESS = {"input": 20_000, "cached": 0.8, "output": 150}
+_CHARS_PER_TOKEN = 4
+
+
+def cursor_transcript(event: dict) -> Path | None:
+    """The conversation's transcript. Cursor doesn't always give the path."""
+    given = event.get("transcript_path")
+    if isinstance(given, str) and given:
+        return Path(given)
+    session = str(event.get("conversation_id") or "")
+    if not _SESSION_ID.fullmatch(session) or session in (".", ".."):
+        return None
+    found = (Path.home() / ".cursor" / "projects").glob(
+        f"*/agent-transcripts/{session}/{session}.jsonl"
+    )
+    return next(iter(found), None)
+
+
+def _cursor_replies(event: dict, offset: int) -> tuple[int, int, int, int]:
+    """(model replies, tool calls, characters written, new offset) this turn."""
+    path = cursor_transcript(event)
+    if path is None:
+        return 0, 0, 0, offset
+    rows, end = read_jsonl_rows(path, offset)
+    replies = tools = chars = 0
+    for row in rows:
+        if row.get("role") == "user":
+            replies = tools = chars = 0
+        elif row.get("role") == "assistant":
+            replies += 1
+            content = (row.get("message") or {}).get("content")
+            for part in content if isinstance(content, list) else []:
+                if isinstance(part, dict):
+                    tools += part.get("type") == "tool_use"
+                    chars += len(str(part.get("text") or "")) + (
+                        len(json.dumps(part["input"])) if part.get("input") else 0
+                    )
+    return replies, tools, chars, end
+
+
+def _read_size(tool_input: Any) -> int:
+    """Roughly how many characters a file read adds to the conversation."""
+    path = tool_input.get("file_path") if isinstance(tool_input, dict) else None
+    try:
+        return min(os.path.getsize(path), 100_000) if isinstance(path, str) else 0
+    except (OSError, ValueError):
+        return 0
+
+
+def cursor_turn_estimate(event: dict, state: dict, rates: dict) -> dict | None:
+    """About what this turn has used so far. Updates ``state``.
+
+    Cursor gives exact token counts only when a turn ends. Until then this
+    counts the model replies already made and multiplies by what a reply cost
+    in the last finished turn. The exact numbers replace it at ``stop``.
+    """
+    model, turn = event.get("model"), event.get("generation_id")
+    if not (isinstance(model, str) and model and isinstance(turn, str) and turn):
+        return None
+    now = state.get("turn")
+    if not isinstance(now, dict) or now.get("id") != turn:
+        now = state["turn"] = {"id": turn, "seen": 0, "read": 0, "calls": 0, "grown": 0}
+    now["seen"] = _count(now.get("seen")) + 1
+    replies, tools, chars, _ = _cursor_replies(event, _count(state.get("offset")))
+    if replies:
+        # The reply that asked for this call may not be in the file yet.
+        calls = replies + (1 if tools < now["seen"] else 0)
+    else:
+        calls = now["seen"]
+    grown = (chars + _count(now.get("read"))) // _CHARS_PER_TOKEN
+    more = max(calls - _count(now.get("calls")), 0)
+    now["calls"] = _count(now.get("calls")) + more
+    now["grown"] = _count(now.get("grown")) + more * grown
+    if event.get("tool_name") == "Read":
+        now["read"] = _count(now.get("read")) + _read_size(event.get("tool_input"))
+
+    guess = {**_CURSOR_FIRST_GUESS, **(rates if isinstance(rates, dict) else {})}
+    base = _count(state.get("base")) or _count(guess["input"])
+    total = now["calls"] * base + now["grown"]
+    cached = min(max(float(guess["cached"]), 0.0), 1.0)
+    return {
+        "message_id": f"cursor-estimate:{turn}",
+        "model": model,
+        "input_tokens": int(total * (1 - cached)),
+        "output_tokens": max(now["calls"] * _count(guess["output"]), chars // _CHARS_PER_TOKEN),
+        "cache_read_input_tokens": int(total * cached),
+        "cache_creation_input_tokens": 0,
+    }
+
+
+def cursor_learn(event: dict, state: dict, rates: dict) -> dict:
+    """At the end of a turn: what a model call really cost, for the next estimate."""
+    total, output = _count(event.get("input_tokens")), _count(event.get("output_tokens"))
+    replies, _, _, offset = _cursor_replies(event, _count(state.get("offset")))
+    now = state.pop("turn", None) or {}
+    first = "base" not in state
+    state["offset"] = offset
+    calls = max(replies, _count(now.get("calls")))
+    # A cancelled turn may not count its last reply, which would make replies look cheap.
+    if not (total and calls) or event.get("status", "completed") != "completed":
+        return rates
+    per_call = max(total - _count(now.get("grown")), calls) // calls
+    # What this turn added stays in the conversation, so the next turn starts there.
+    state["base"] = per_call + _count(now.get("grown")) // calls
+    return {
+        "input": per_call if first or "input" not in rates else rates["input"],
+        "cached": round(min(_count(event.get("cache_read_tokens")) / total, 1.0), 3),
+        "output": max(output // calls, 1),
+    }
+
+
 def _cursor_deny(reason: str) -> dict:
     return {"permission": "deny", "user_message": reason, "agent_message": reason}
 
@@ -935,24 +1052,31 @@ def cursor_handle(event: dict, url: str) -> tuple[dict | None, int]:
     session = str(event.get("conversation_id") or event.get("session_id") or "")
     roots = event.get("workspace_roots")
     folder = roots[0] if isinstance(roots, list) and roots and isinstance(roots[0], str) else ""
+    if re.match(r"^/[A-Za-z]:", folder):  # Cursor writes Windows folders as "/C:/..."
+        folder = folder[1:]
     if name == "preToolUse":
         tool = str(event.get("tool_name") or "")
         tool_input = event.get("tool_input")
+        state = _load_state("cursor", session)
+        estimate = cursor_turn_estimate(event, state, _load_state("cursor", _CURSOR_RATES))
+        _save_state("cursor", session, state)
         verdict = ask_server(
             {
                 "hook_event_name": "PreToolUse",
                 "session_id": session,
+                "steerplane_turn_estimate": [estimate] if estimate else [],
                 "tool_name": tool,
                 "steerplane_tool_alias": tool_alias("cursor", tool),
                 "steerplane_arguments": extract_arguments(tool, tool_input),
                 "steerplane_content_findings": content_scan.content_findings(tool_input),
                 "cwd": folder or event.get("cwd"),
-                # Cursor accepts "ask" from this event but doesn't enforce it.
+                # Cursor accepts "ask" from this event but doesn't enforce it, so
+                # the call waits here for a yes on the Approvals page.
                 "steerplane_can_ask": False,
-                "steerplane_wait_sec": APPROVAL_WAIT_SEC,
+                "steerplane_wait_sec": _CURSOR_WAIT_SEC,
             },
             url,
-            timeout=_TOOL_TIMEOUT_SEC,
+            timeout=_CURSOR_WAIT_SEC + 15,
         )
         if verdict.decision is None:
             return {}, 0
@@ -975,6 +1099,12 @@ def cursor_handle(event: dict, url: str) -> tuple[dict | None, int]:
         items = cursor_usage(event) if name == "stop" else []
         if items:
             body["steerplane_usage"] = items
+        if name == "stop":
+            state, rates = _load_state("cursor", session), _load_state("cursor", _CURSOR_RATES)
+            _save_state("cursor", _CURSOR_RATES, cursor_learn(event, state, rates))
+            _save_state("cursor", session, state)
+        else:
+            _cleanup_old_state("cursor")
         ask_server(body, url)
     return {}, 0
 
@@ -1199,7 +1329,7 @@ def cursor_block(url: str, windows: bool) -> dict:
     command = powershell_command("cursor", url) if windows else posix_command("cursor", url)
     return {
         # failClosed: a hook that crashes, times out or answers nothing blocks the call.
-        "preToolUse": [{"command": command, "timeout": _TOOL_TIMEOUT_SEC + 15, "failClosed": True}],
+        "preToolUse": [{"command": command, "timeout": _CURSOR_WAIT_SEC + 30, "failClosed": True}],
         "beforeSubmitPrompt": [{"command": command, "timeout": 15}],
         "stop": [{"command": command, "timeout": 15}],
         "sessionEnd": [{"command": command, "timeout": 15}],

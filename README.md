@@ -576,7 +576,7 @@ steerplane install --dry-run        # list the coding agents found on this machi
 steerplane install --save-key       # add SteerPlane to each of them
 ```
 
-`steerplane install` finds Claude Code, Codex, Antigravity, Gemini CLI, Copilot CLI, OpenCode, OpenClaw and Hermes Agent and runs each agent's own `install`. `--only <agent>` (repeatable) limits it, and `--url` points it at your own SteerPlane server.
+`steerplane install` finds Claude Code, Codex, Antigravity, Gemini CLI, Copilot CLI, Cursor, OpenCode, OpenClaw and Hermes Agent and runs each agent's own `install`. `--only <agent>` (repeatable) limits it, and `--url` points it at your own SteerPlane server.
 
 For tools it doesn't know:
 - **A tool with Claude-Code-style hooks:** point its pre-tool-use hook at `steerplane hook --name <tool>`. It reads the hook event on stdin and answers allow or deny.
@@ -584,15 +584,16 @@ For tools it doesn't know:
 
 **Hermes Agent** (`steerplane hermes install`) gets a Python plugin: tool calls are checked before they run, and each model call's tokens are counted.
 
-### Other coding agents: Codex, Antigravity, OpenCode, OpenClaw, Gemini CLI, Copilot CLI
+### Other coding agents: Codex, Cursor, Antigravity, OpenCode, OpenClaw, Gemini CLI, Copilot CLI
 
-The same checks work for six more coding agents, through each agent's own hook or plugin system:
+The same checks work for seven more coding agents, through each agent's own hook or plugin system:
 
 ```bash
 pip install "steerplane[cli]"
 export STEERPLANE_API_URL=http://localhost:8000      # your SteerPlane API
 export STEERPLANE_API_KEY=sk_sp_your_steerplane_key
 steerplane codex install          # ~/.codex/hooks.json        (--scope project: .codex/hooks.json)
+steerplane cursor install         # ~/.cursor/hooks.json       (--scope project: .cursor/hooks.json)
 steerplane antigravity install    # ~/.gemini/config/hooks.json (--scope project: .agents/hooks.json)
 steerplane opencode install       # ~/.config/opencode/plugin/steerplane.js (--scope project: .opencode/plugin/)
 steerplane openclaw install       # writes a plugin to ~/.steerplane/openclaw-plugin and registers it
@@ -602,7 +603,7 @@ steerplane copilot install        # ~/.copilot/hooks/steerplane.json (--scope pr
 
 Each `install` keeps your other hooks, writes a `.bak` copy, and has a matching `uninstall`. `--save-key` stores the key in `~/.steerplane/credentials.json` (readable only by you) instead of needing `STEERPLANE_API_KEY` wherever the agent starts (OpenClaw always needs it, see below). Restart the agent afterwards. Codex asks you to trust new hooks once (`/hooks`). Gemini CLI shows a notice for project hooks.
 
-Policies whose name starts with the agent's name (`codex`, `antigravity`, `opencode`, `openclaw`, `gemini-cli`, `copilot`) apply to that agent. Policies whose name starts with `coding-agents` apply to all of them, Claude Code included. Patterns use Claude Code's tool names, so one rule covers every agent: `Bash(*rm -rf*)` also matches Codex's shell, Antigravity's `run_command`, OpenCode's `bash`, OpenClaw's `exec` and Gemini's `run_shell_command`; `Write(*.env)` and `Edit(*.env)` match their file tools, including Codex patches. The agent's own tool name works too.
+Policies whose name starts with the agent's name (`codex`, `cursor`, `antigravity`, `opencode`, `openclaw`, `gemini-cli`, `copilot`) apply to that agent. Policies whose name starts with `coding-agents` apply to all of them, Claude Code included. Patterns use Claude Code's tool names, so one rule covers every agent: `Bash(*rm -rf*)` also matches Codex's shell, Antigravity's `run_command`, OpenCode's `bash`, OpenClaw's `exec` and Gemini's `run_shell_command`; `Write(*.env)` and `Edit(*.env)` match their file tools, including Codex patches. The agent's own tool name works too.
 
 What each agent supports (each cell tested by running the agent itself, December 2026; Gemini CLI was run against a local stand-in for the Gemini API, because it needs a Gemini API key):
 
@@ -616,6 +617,13 @@ What each agent supports (each cell tested by running the agent itself, December
 | Over the limit: also refused | next prompt | next model call | next model call | next turn | next prompt | (tool calls only) |
 | Run completed | at session end | after 30 min idle | after 30 min idle | after 30 min idle | at session end | at session end |
 
+**Cursor 3.35** (1.2.6 or later, tested in the Cursor app with its own model, December 2026):
+- Every action Cursor's agent takes (reads, edits, deletes, terminal commands, MCP tools) is checked before it runs. If the hook crashes, times out or can't reach the server, the action is refused.
+- **Spend and token limits work in the middle of a turn.** Cursor reports exact tokens only when a turn ends, so until then the hook estimates them from the number of model replies so far and what a reply cost in your last finished turn. An estimate can refuse the next action; it is never recorded as usage. The exact counts replace it when the turn ends, and the run then stops or carries on by those. The first turn on a computer uses a general estimate, so leave some room under a hard budget.
+- Text Cursor writes without using a tool isn't checked while it is being written, because Cursor has no hook there. It is counted when the turn ends.
+- An approval pattern: SteerPlane Cloud holds the action while someone answers on its Approvals page, for the time set on your key (60 seconds by default, up to 5 minutes in Cursor). A self-hosted public server refuses the action, with the reason.
+- Cursor's cloud agents run on Cursor's computers and aren't covered by hooks installed on yours.
+
 Notes, all measured (the token limit, `STEERPLANE_MAX_TOKENS_PER_RUN`, goes through the same check as the spend limit):
 - Codex runs hooks with PowerShell on Windows; the installer writes the right command for each system. If the hook itself crashes, Codex is told to block the call (`onFailure: block`).
 - Antigravity runs hooks with `cmd.exe` on Windows. If the hook program can't start at all, Antigravity lets the call run, so keep Python on the path. `--dangerously-skip-permissions` also skips SteerPlane's approval prompts (denies still hold).
@@ -625,7 +633,7 @@ Notes, all measured (the token limit, `STEERPLANE_MAX_TOKENS_PER_RUN`, goes thro
 - Approvals for Codex, Gemini CLI and OpenCode (1.2.3 or later): these agents can't ask you from a hook, so they say so. SteerPlane Cloud then holds the call for up to 60 seconds while someone answers on its Approvals page; a yes lets it run, a no refuses it and stops the session, and no answer refuses it with a note to run it again. A self-hosted public server refuses the call, with the reason.
 - Secrets in what a call writes (1.2.3 or later): before a write, edit or patch, the hook scans the content on your machine for keys, card numbers and other personal data, and sends only the names of what matched (for example `aws_access_key`), never the content. SteerPlane Cloud's secret guard acts on those names; a self-hosted public server ignores them.
 - Write-folder limits: every agent sends its working folder (OpenClaw from 1.2.3, taken from its agent-level hooks), so relative paths resolve against it.
-- Replit Agent has no hook or plugin API, so it can't be supported this way. Cursor, Windsurf and Kiro are not covered yet.
+- Replit Agent has no hook or plugin API, so it can't be supported this way. Windsurf and Kiro are not covered yet.
 
 ---
 
@@ -649,7 +657,7 @@ export STEERPLANE_ADMIN_TOKEN=your-admin-token
 | `steerplane logs --tail` | Live polling of running agents |
 | `steerplane claude-code install` | Add SteerPlane's hooks to Claude Code (`--scope local\|project\|user`) |
 | `steerplane claude-code uninstall` | Remove them |
-| `steerplane <agent> install` | Add SteerPlane to `codex`, `antigravity`, `opencode`, `openclaw`, `gemini-cli` or `copilot` (`--scope user\|project`) |
+| `steerplane <agent> install` | Add SteerPlane to `codex`, `cursor`, `antigravity`, `opencode`, `openclaw`, `gemini-cli` or `copilot` (`--scope user\|project`) |
 | `steerplane <agent> uninstall` | Remove it |
 | `steerplane install` | Add SteerPlane to every coding agent found on this machine (`--dry-run`, `--only`, `--url`, `--save-key`) |
 | `steerplane hook --name <tool>` | Hook command for any tool with Claude-Code-style hooks |
@@ -851,7 +859,7 @@ MIT — see [LICENSE](LICENSE) for details.
 
 <p align="center">
   <img src="assets/logo.jpg" alt="SteerPlane" width="48" /><br>
-  <b>SteerPlane v1.2.5</b><br>
+  <b>SteerPlane v1.2.6</b><br>
   <a href="https://www.steerplane.com">steerplane.com</a> · <a href="PATENTS.md">Patent Published, pending</a><br>
   <em>"Ship agents. Not incidents."</em>
 </p>

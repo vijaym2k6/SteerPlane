@@ -83,7 +83,7 @@ share its budget, and agents sending one `X-SteerPlane-Session-ID` share one ses
 | Infinite loops and retry storms | Loop detection on repeated actions (SDK) and repeated requests (gateway), plus step and time limits |
 | Dangerous tool calls | Deny, allow, rate-limit and approval rules with glob patterns (`delete_*`), checked before the tool runs |
 | An agent you need to stop now | `steerplane runs kill`: a live run ends within about 2 seconds, mid-stream |
-| Coding agents running risky commands | Hooks for Claude Code, Codex, Gemini CLI, Copilot CLI, Antigravity, OpenCode, OpenClaw and Hermes Agent |
+| Coding agents running risky commands | Hooks for Claude Code, Cursor, Codex, Gemini CLI, Copilot CLI, Antigravity, OpenCode, OpenClaw and Hermes Agent |
 | Unknown cost per run | Every step logged with tokens, cost and latency; 108 model ids priced, plus `set_model_price()` for any other |
 
 Exact rules (loop thresholds, how far a budget can be passed, what each part checks):
@@ -111,7 +111,7 @@ dependencies are imported only when used.
 
 ```bash
 pip install "steerplane[cli]"
-steerplane install            # detects Claude Code, Codex, Gemini CLI, Copilot CLI, ... and adds hooks
+steerplane install            # detects Claude Code, Cursor, Codex, Gemini CLI, Copilot CLI, ... and adds hooks
 steerplane run -- my-agent    # or route any program's OpenAI/Anthropic calls through the gateway
 ```
 
@@ -147,6 +147,12 @@ tamper-proof record of every decision. [See plans](https://www.steerplane.com/pl
 - Public [CHANGELOG](https://github.com/vijaym2k6/SteerPlane/blob/main/CHANGELOG.md) and
   [security policy](https://github.com/vijaym2k6/SteerPlane/blob/main/SECURITY.md).
 - Maintained by Vijay M (Founder) and Sriraksha (Co-Founder).
+
+## What's new in 1.2.6
+
+- **Cursor:** `steerplane cursor install`. Every action Cursor's agent takes is checked before it
+  runs, and spend and token limits work in the middle of a turn, not only at the next prompt.
+- **Faster hooks:** the check that coding agents run before each action starts in under half the time.
 
 ## What's new in 1.2.5
 

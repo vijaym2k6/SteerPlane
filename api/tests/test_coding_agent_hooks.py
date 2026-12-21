@@ -217,6 +217,41 @@ def test_spend_limit_stops_the_next_tool_call_and_prompt(env):
     assert env.run("s1").status == "terminated"
 
 
+def _estimated(tokens, session="est"):
+    body = _tool("Shell", "Bash", ["ls"], session=session)
+    body["steerplane_turn_estimate"] = [
+        {"message_id": "cursor-estimate:g1", "model": "gpt-4o-mini", "input_tokens": tokens}
+    ]
+    return body
+
+
+def test_a_turn_estimate_refuses_the_call_but_is_never_recorded(env):
+    env.api_key.max_cost_usd = 0.01
+    env.db.commit()
+    assert _post(env, "cursor", _estimated(10_000))["decision"] is None
+    over = _post(env, "cursor", _estimated(100_000))  # about $0.015
+    assert over["decision"] == "deny" and "estimate" in over["reason"]
+    run = env.run("est")
+    assert run.status == "running" and not run.total_tokens and not run.total_cost
+    assert _post(env, "cursor", _estimated(1_000))["decision"] is None
+
+
+def test_a_turn_estimate_counts_towards_the_token_limit(env, monkeypatch):
+    from api.app.routes import claude_code_hooks as hooks
+
+    monkeypatch.setattr(hooks.settings, "MAX_TOKENS_PER_RUN", 5_000)
+    assert _post(env, "cursor", _estimated(1_000))["decision"] is None
+    over = _post(env, "cursor", _estimated(6_000))
+    assert over["decision"] == "deny" and "token limit" in over["reason"]
+
+
+@pytest.mark.parametrize("bad", ["x", 5, None, [None], [{"model": "m"}], {"a": 1}, []])
+def test_a_malformed_estimate_changes_nothing(env, bad):
+    body = _tool("Shell", "Bash", ["ls"], session="bad")
+    body["steerplane_turn_estimate"] = bad
+    assert _post(env, "cursor", body)["decision"] is None
+
+
 def test_session_end_completes_the_run(env):
     _post(env, "copilot", _tool("Bash", "Bash", ["ls"], session="c1"))
     _post(env, "copilot", {"hook_event_name": "SessionEnd", "session_id": "c1"})

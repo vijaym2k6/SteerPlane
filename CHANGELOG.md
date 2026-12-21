@@ -3,6 +3,21 @@
 All notable changes to SteerPlane are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.6]
+
+Cursor support, with limits that work in the middle of a turn, and faster coding-agent hooks.
+
+### Added
+- **`steerplane cursor install`** (`--scope user|project`, `--save-key`, matching `uninstall`): every
+  action Cursor's agent takes is checked before it runs. If the check fails or can't be made, the
+  action is refused. `steerplane install` finds Cursor too.
+- **Spend and token limits in the middle of a Cursor turn.** Cursor gives exact token counts only
+  when a turn ends. Until then its hook sends an estimate with each action, and the server refuses
+  the next action once a limit would be passed. An estimate never enters the run's totals.
+
+### Changed
+- The hook command no longer loads the whole SDK, so each check starts in under half the time.
+
 ## [1.2.5]
 
 Prices for cloud model ids, a way to price any model, a loop threshold setting, and docs that say

@@ -1,6 +1,6 @@
 # SteerPlane Documentation
 
-Welcome to the SteerPlane v1.2.5 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
+Welcome to the SteerPlane v1.2.6 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
 
 ## Documentation Pages
 
@@ -28,6 +28,12 @@ Welcome to the SteerPlane v1.2.5 documentation. **The safety layer for the AGI e
                                          │   Dashboard   │
                                          └───────────────┘
 ```
+
+## What's New in v1.2.6
+
+- **Cursor.** `steerplane cursor install` adds SteerPlane to Cursor: every action its agent takes is checked before it runs, tokens and cost are counted, and an action is refused when the check can't be made. `steerplane install` finds Cursor too.
+- **Limits in the middle of a Cursor turn.** Cursor reports tokens only when a turn ends, so the hook sends an estimate with each action and the server refuses the next one once a spend or token limit would be passed. Estimates are never recorded; the exact counts are.
+- **Faster hooks.** The command coding agents run before each action no longer loads the whole SDK.
 
 ## What's New in v1.2.5
 

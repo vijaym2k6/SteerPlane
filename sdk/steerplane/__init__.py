@@ -25,28 +25,35 @@ Usage:
     run.end()
 """
 
-__version__ = "1.2.5"
+__version__ = "1.2.6"
 
-from .guard import guard, SteerPlane
-from .tools import tool
-from .pricing import set_model_price
-from .runtime_context import get_active_run
-from .run_manager import RunManager
-from .loop_detector import LoopDetector, detect_loop
-from .cost_tracker import CostTracker
-from .telemetry import TelemetryCollector, StepEvent
-from .policy_engine import PolicyEngine, PolicyDecision, RateLimitSpec
-from .config import configure, get_config
-from .config_file import load_config_file, get_with_fallback
-from .exceptions import (
-    SteerPlaneError,
-    LoopDetectedError,
-    CostLimitExceeded,
-    StepLimitExceeded,
-    RunTerminatedError,
-    PolicyViolationError,
-    APIConnectionError,
-)
+import sys as _sys
+
+# A coding agent starts `python -m steerplane.agent_hooks hook ...` before every
+# action. The hook needs none of the SDK below, and loading it takes a second.
+_HOOK_ONLY = _sys.argv[:1] == ["-m"] and "steerplane.agent_hooks" in _sys.orig_argv[1:6]
+
+if not _HOOK_ONLY:
+    from .guard import guard, SteerPlane
+    from .tools import tool
+    from .pricing import set_model_price
+    from .runtime_context import get_active_run
+    from .run_manager import RunManager
+    from .loop_detector import LoopDetector, detect_loop
+    from .cost_tracker import CostTracker
+    from .telemetry import TelemetryCollector, StepEvent
+    from .policy_engine import PolicyEngine, PolicyDecision, RateLimitSpec
+    from .config import configure, get_config
+    from .config_file import load_config_file, get_with_fallback
+    from .exceptions import (
+        SteerPlaneError,
+        LoopDetectedError,
+        CostLimitExceeded,
+        StepLimitExceeded,
+        RunTerminatedError,
+        PolicyViolationError,
+        APIConnectionError,
+    )
 
 __all__ = [
     "set_model_price",

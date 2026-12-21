@@ -45,9 +45,11 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..db.database import get_db
 from ..models.step import Step
 from ..services.gateway_service import (
+    format_usd_limit,
     GatewayService,
     _state_store,
     cost_for_usage,
@@ -194,9 +196,11 @@ def policy_decision(
 # ─── usage ───────────────────────────────────────────────────────────────
 
 
-def usage_items(payload: dict) -> list[tuple[str, str, TokenUsage]]:
+def usage_items(
+    payload: dict, field: str = "steerplane_usage"
+) -> list[tuple[str, str, TokenUsage]]:
     """Model calls the command hook read from the transcript, validated."""
-    raw = payload.get("steerplane_usage")
+    raw = payload.get(field)
     if not isinstance(raw, list):
         return []
     items = []
@@ -313,6 +317,44 @@ def over_limit(svc: GatewayService, api_key, session) -> Decision:
     if ok:
         return NO_OBJECTION
     return Decision("deny", f"{reason}. Raise the limit to carry on.", "limits")
+
+
+def over_limit_with_estimate(svc: GatewayService, api_key, session, payload: dict) -> Decision:
+    """The same limits, counting an estimate of a turn that hasn't ended yet.
+
+    Cursor gives token counts only when a turn ends, so its hook sends an
+    estimate with each tool call. It is never recorded and never stops the run:
+    it only refuses the call, and the exact counts replace it at the turn's end.
+    """
+    cost, tokens = 0.0, 0
+    for _, model, usage in usage_items(payload, "steerplane_turn_estimate")[:20]:
+        cost += cost_for_usage(normalize_model_name(model), usage)
+        tokens += usage.input_tokens + usage.output_tokens
+        tokens += usage.cache_read_tokens + usage.cache_write_tokens
+    if not (cost or tokens):
+        return NO_OBJECTION
+    for what, spent, cap in (
+        ("this run", svc.get_session_cost(session), svc.get_session_cost_limit(api_key, session)),
+        ("this month", svc.get_monthly_cost(api_key), api_key.max_cost_monthly),
+    ):
+        if cap and cost and spent + cost >= cap:
+            return Decision(
+                "deny",
+                f"spend limit reached for {what}: about ${spent + cost:.4f} of "
+                f"{format_usd_limit(cap)}, counting an estimate for the current turn. "
+                "Stop here and tell the user.",
+                "limits",
+            )
+    token_cap = settings.MAX_TOKENS_PER_RUN
+    used = svc.get_session_tokens(session) + tokens
+    if token_cap and tokens and used >= token_cap:
+        return Decision(
+            "deny",
+            f"token limit reached: about {used:,} of {token_cap:,} tokens, counting an estimate "
+            "for the current turn. Stop here and tell the user.",
+            "limits",
+        )
+    return NO_OBJECTION
 
 
 def _stopped_by_limit(run) -> bool:
@@ -512,6 +554,10 @@ def handle_event(request: Request, db: Session, payload: Any, agent: str) -> tup
         if limit.verdict:
             decision = limit
             stop_for_limit(svc, api_key, session, limit)
+        else:
+            ahead = over_limit_with_estimate(svc, api_key, session, payload)
+            if ahead.verdict:
+                decision = ahead
 
     meta: dict[str, Any] = {"tool": tool, "argument": argument}
     if alias:
