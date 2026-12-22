@@ -24,7 +24,7 @@ from steerplane.usage_cost import (
     DEFAULT_CACHE_READ_MULT,
 )
 
-# Anthropic pricing page, 26 Nov 2026, USD per 1M tokens:
+# Anthropic pricing page, 22 Dec 2026, USD per 1M tokens:
 # base input, 5m cache write, 1h cache write, cache hit, output.
 PUBLISHED = {
     "claude-fable-5-2": (8, 10, 16, 0.20, 40),
@@ -33,6 +33,7 @@ PUBLISHED = {
     "claude-mythos-5-1": (10, 12.50, 20, 0.25, 50),
     "claude-fable-5": (10, 12.50, 20, 1, 50),
     "claude-mythos-5": (10, 12.50, 20, 1, 50),
+    "claude-opus-5-6": (4, 5, 8, 0.20, 20),
     "claude-opus-5-5": (4, 5, 8, 0.20, 20),
     "claude-opus-5": (5, 6.25, 10, 0.50, 25),
     "claude-opus-4-8": (5, 6.25, 10, 0.50, 25),
@@ -41,6 +42,7 @@ PUBLISHED = {
     "claude-opus-4-5": (5, 6.25, 10, 0.50, 25),
     "claude-opus-4-1": (15, 18.75, 30, 1.50, 75),
     "claude-opus-4": (15, 18.75, 30, 1.50, 75),
+    "claude-sonnet-5-6": (2, 2.50, 4, 0.10, 10),
     "claude-sonnet-5-5": (2, 2.50, 4, 0.10, 10),
     "claude-sonnet-5": (2, 2.50, 4, 0.20, 10),
     "claude-sonnet-4-6": (3, 3.75, 6, 0.30, 15),
@@ -53,6 +55,7 @@ PUBLISHED = {
 PUBLISHED_FAST = {
     "claude-fable-5-2": (16, 80),
     "claude-mythos-5-2": (16, 80),
+    "claude-opus-5-6": (8, 40),
     "claude-opus-5-5": (8, 40),
     "claude-opus-5": (10, 50),
     "claude-opus-4-8": (10, 50),
@@ -63,7 +66,8 @@ GEO_MODELS = {
     "claude-fable-5-2", "claude-mythos-5-2", "claude-fable-5-1", "claude-mythos-5-1",
     "claude-fable-5", "claude-mythos-5", "claude-opus-5-5", "claude-opus-5",
     "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-5-5",
-    "claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-5-5",
+    "claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-5-5", "claude-opus-5-6",
+    "claude-sonnet-5-6",
 }  # fmt: skip
 
 
@@ -95,7 +99,7 @@ def test_fast_mode_rows_match_the_published_table(model):
 
 
 def test_fast_mode_is_only_on_the_models_that_have_it():
-    with_fast = {k for k, v in MODEL_PRICING.items() if "fast" in v}
+    with_fast = {k for k, v in MODEL_PRICING.items() if "fast" in v and "latest" not in k}
     assert with_fast == set(PUBLISHED_FAST)
 
 
@@ -109,7 +113,7 @@ def test_haiku_5_5_long_prompt_row_matches_the_published_table():
 
 
 def test_us_geo_multiplier_is_on_claude_4_6_and_later_only():
-    with_geo = {k for k, v in MODEL_PRICING.items() if "geo_us_mult" in v}
+    with_geo = {k for k, v in MODEL_PRICING.items() if "geo_us_mult" in v and "latest" not in k}
     assert with_geo == GEO_MODELS
     assert all(MODEL_PRICING[k]["geo_us_mult"] == 1.1 for k in GEO_MODELS)
 

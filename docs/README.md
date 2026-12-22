@@ -1,6 +1,6 @@
 # SteerPlane Documentation
 
-Welcome to the SteerPlane v1.2.6 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
+Welcome to the SteerPlane v1.6.1 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
 
 ## Documentation Pages
 
@@ -28,6 +28,14 @@ Welcome to the SteerPlane v1.2.6 documentation. **The safety layer for the AGI e
                                          │   Dashboard   │
                                          └───────────────┘
 ```
+
+## What's New in v1.6.1
+
+- **Prices for 284 models**, read from the makers' own pages on 22 December 2026: GPT-6.3 Astra, GPT-6.2, GPT-6.1 Terra, Claude Opus 5.6 and Sonnet 5.6, Gemini 4 and Helium, Grok 4.7, DeepSeek V4.1, Mistral 5, Qwen 4, Kimi K3, GLM 5.4, MiniMax M4, Muse and more.
+- **Very long prompts cost what the provider charges.** OpenAI, Gemini, Grok and Qwen models charge more above a certain prompt size; cost limits now count that.
+- **Models too new for the table stop early, not late.** An unknown GPT, Claude, Gemini, Grok, DeepSeek, Mistral or Kimi model is priced at its family's highest current rate instead of a flat $2.
+- **Your own prices apply everywhere.** A price set with `set_model_price()` now also counts for steps you log yourself.
+- **The gateway handles many slow calls at once.** It gives its database connection back while a model is answering, so a burst of long calls no longer holds up everyone else.
 
 ## What's New in v1.2.6
 

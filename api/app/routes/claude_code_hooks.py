@@ -46,7 +46,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..db.database import get_db
+from ..db.database import frees_connection, get_db
 from ..models.step import Step
 from ..services.gateway_service import (
     format_usd_limit,
@@ -580,6 +580,7 @@ async def _json_body(request: Request) -> Any:
 
 
 @router.post("/claude-code")
+@frees_connection
 async def claude_code_hook(request: Request, db: Session = Depends(get_db)):
     """Answer one Claude Code hook event, in Claude Code's own reply format."""
     event, decision = handle_event(request, db, await _json_body(request), "claude-code")
@@ -590,6 +591,7 @@ _AGENT_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
 
 
 @router.post("/{agent}")
+@frees_connection
 async def coding_agent_hook(agent: str, request: Request, db: Session = Depends(get_db)):
     """Answer one hook event from another coding agent.
 

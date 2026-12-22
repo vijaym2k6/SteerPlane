@@ -475,7 +475,7 @@ class StreamCollector {
 
   runningCost(): number {
     const [tin, tout] = this.estimate();
-    const price = pricePerToken(modelName(this.body, this.reading));
+    const price = pricePerToken(modelName(this.body, this.reading), tin);
     return tin * price.input + tout * price.output;
   }
 

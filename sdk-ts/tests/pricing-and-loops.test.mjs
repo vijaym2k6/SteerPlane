@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { normalizeModelName, pricePerToken, setModelPrice, MODEL_PRICING } from "../dist/index.js";
+import { CostTracker, normalizeModelName, pricePerToken, setModelPrice, MODEL_PRICING } from "../dist/index.js";
 import { LoopDetector } from "../dist/loop-detector.js";
 
 test("cloud and routed model ids are priced", () => {
@@ -36,6 +36,27 @@ test("unknown model warns once; setModelPrice prices it", () => {
     assert.throws(() => setModelPrice("x", -1, 1));
   } finally {
     delete MODEL_PRICING["acme-ts-llm"];
+  }
+});
+
+test("latest models, long prompts and models too new for the table", () => {
+  const out = (m, prompt = 0) => pricePerToken(m, prompt).output * 1e6;
+  assert.equal(normalizeModelName("anthropic/claude-opus-5.6"), "claude-opus-5-6");
+  assert.equal(normalizeModelName("gpt-4-1106-preview"), "gpt-4");
+  assert.ok(Math.abs(out("gpt-6.3-astra") - 40) < 1e-9);
+  assert.ok(Math.abs(out("gpt-6.3-astra", 272_001) - 60) < 1e-9);
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    assert.ok(Math.abs(out("gpt-9") - 50) < 1e-9);
+    assert.ok(Math.abs(out("us.anthropic.claude-next-7-v1:0") - 50) < 1e-9);
+    assert.ok(Math.abs(out("gpt-oss-400b") - 2) < 1e-9);
+    setModelPrice("acme-ts-tracker", 10, 100);
+    const step = new CostTracker(5).calculateStepCost({ inputTokens: 1000, outputTokens: 1000, model: "acme-ts-tracker-v2" });
+    assert.ok(Math.abs(step.costUsd - 0.11) < 1e-9);
+  } finally {
+    console.warn = warn;
+    delete MODEL_PRICING["acme-ts-tracker"];
   }
 });
 

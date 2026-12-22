@@ -7,20 +7,19 @@ model costs. The API gateway ships a byte-identical copy at
 ``sdk-ts/src/model-pricing.ts``; ``api/tests/test_pricing_consistency.py`` fails
 if any of them drift. Edit pricing in one place and update the others to match.
 
-Prices are each provider's standard (non-batch) rate for text, at the base or
-short-context tier, taken from the providers' own pricing pages on 2026-10-21:
-OpenAI (developers.openai.com/api/docs/pricing), Anthropic
-(platform.claude.com/docs/en/about-claude/pricing), Google
-(ai.google.dev/gemini-api/docs/pricing) and Mistral
-(docs.mistral.ai/inference/pricing). ``-latest`` aliases are priced as the
-family's current model on that date (Mistral Large: Large 4, the higher of the
-two current Large prices). Announced price changes are not modelled (for
-example, Gemini 3.8 Flash and 3.6 Flash rise on 2027-01-01, Gemini 4 Argon on
-2026-12-01), and neither are long-context tiers, except Anthropic's.
+Prices are each provider's standard (non-batch) rate for text, read on 2026-12-22
+from the makers' own pricing pages (OpenAI, Anthropic, Google, xAI, DeepSeek,
+Mistral, Groq, Z.ai, MiniMax, Alibaba, Perplexity) and, where a maker shows no
+price, from OpenRouter's catalogue. ``-latest`` aliases are priced as the family's
+current model on that date. Where a price depends on the hour (DeepSeek) or goes
+up on an announced date (Gemini 3.8 and 3.6 Flash and Robotics-ER 2, on
+2027-01-01), the higher one is used, so a cost limit never stops late. Image,
+video and audio models carry the rate of what they put out.
 
-Anthropic rows also carry prompt-cache, fast-mode, long-context and US-only
-inference prices (Anthropic pricing page, read 2026-11-26), used by
-``cost_for_usage``; see ``usage_cost.py``. For exact billing on any model, pass
+``long_context`` is the higher rate some models charge for very long prompts. A
+model too new for the table gets its family's highest rate (``FAMILY_RATES`` in
+``usage_cost.py``). Anthropic rows also carry prompt-cache, fast-mode and US-only
+inference prices, used by ``cost_for_usage``. For exact billing on any model, pass
 your own per-step cost.
 """
 
@@ -32,7 +31,7 @@ import re
 from functools import lru_cache
 from importlib import resources
 
-from .usage_cost import TokenUsage, anthropic_usage, token_cost, usage_cost
+from .usage_cost import TokenUsage, anthropic_usage, token_cost, token_rates, usage_cost
 
 # Per-1M USD pricing → per-token, for callers that price token-by-token.
 _PER_MILLION = 1_000_000
@@ -71,17 +70,35 @@ def _candidates(normalized: str) -> list[str]:
     return [normalized, last, bare]
 
 
+def _starts(name: str, key: str) -> bool:
+    """Prefix match that never cuts a number in two: ``gpt-4-1106-preview`` is
+    not a ``gpt-4.1``."""
+    if not name.startswith(key):
+        return False
+    return not (key[-1:].isdigit() and name[len(key) : len(key) + 1].isdigit())
+
+
+_matched: dict[tuple[int, int, str], str] = {}
+
+
 def _match(pricing: dict, model: str) -> str:
     """Longest pricing key that the model id starts with, or ''."""
     normalized = (model or "").lower().strip()
+    # Called for every chunk of a streamed reply. Only the set of keys matters.
+    cached = _matched.get((id(pricing), len(pricing), normalized))
+    if cached is not None:
+        return cached
     best = ""
     for name in _candidates(normalized):
         canon = _canonical(name)
         for key in pricing:
             if key == "default" or len(key) <= len(best):
                 continue
-            if name.startswith(key) or canon.startswith(_canonical(key)):
+            if _starts(name, key) or _starts(canon, _canonical(key)):
                 best = key
+    if len(_matched) >= 4096:
+        _matched.clear()
+    _matched[(id(pricing), len(pricing), normalized)] = best
     return best
 
 
@@ -93,14 +110,14 @@ def _warn_unpriced(model: str) -> None:
     if model in _warned:
         return
     _warned.add(model)
-    d = MODEL_PRICING["default"]
+    into, out = token_rates(MODEL_PRICING, model)
     _logger.warning(
         "SteerPlane has no built-in price for model %r, so its cost is estimated at "
         "$%s input / $%s output per 1M tokens. Set the real price with "
         "steerplane.set_model_price(%r, input_per_million=..., output_per_million=...).",
         model,
-        d["input"],
-        d["output"],
+        into,
+        out,
         model,
     )
 
@@ -138,13 +155,11 @@ def set_model_price(model: str, input_per_million: float, output_per_million: fl
     _warned.discard(key)
 
 
-def price_per_token(model: str) -> dict[str, float]:
-    """Per-token input/output price for a model (falls back to ``default``)."""
-    pricing = MODEL_PRICING.get(normalize_model_name(model), MODEL_PRICING["default"])
-    return {
-        "input": pricing["input"] / _PER_MILLION,
-        "output": pricing["output"] / _PER_MILLION,
-    }
+def price_per_token(model: str, prompt_tokens: int = 0) -> dict[str, float]:
+    """Per-token input/output price for a model. ``prompt_tokens`` picks the
+    higher rate some models charge for very long prompts."""
+    into, out = token_rates(MODEL_PRICING, normalize_model_name(model), prompt_tokens)
+    return {"input": into / _PER_MILLION, "output": out / _PER_MILLION}
 
 
 def calculate_cost(model: str, input_tokens: int, output_tokens: int) -> float:
