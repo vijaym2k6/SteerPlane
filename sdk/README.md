@@ -148,6 +148,15 @@ tamper-proof record of every decision. [See plans](https://www.steerplane.com/pl
   [security policy](https://github.com/vijaym2k6/SteerPlane/blob/main/SECURITY.md).
 - Maintained by Vijay M (Founder) and Sriraksha (Co-Founder).
 
+## What's new in 1.6.1
+
+- **Prices for 284 models**, including GPT-6.3 Astra, Claude Opus 5.6, Gemini 4, Grok 4.7, DeepSeek
+  V4.1, Mistral 5, Qwen 4 and Kimi K3, with the higher rates some charge for very long prompts.
+- **New models never slip under a cost limit:** one that isn't in the table yet is priced at its
+  family's highest current rate.
+- **`set_model_price()` also counts for steps you log yourself.**
+- **A steadier gateway** when many slow model calls run at once.
+
 ## What's new in 1.2.6
 
 - **Cursor:** `steerplane cursor install`. Every action Cursor's agent takes is checked before it

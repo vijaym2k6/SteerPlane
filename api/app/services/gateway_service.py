@@ -19,11 +19,12 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..config import settings
+from ..db.database import release_connection
 from ..models.api_key import APIKey, hash_api_key
 from ..models.run import Run
 from ..models.step import Step
 from .state_store import StateStore, build_state_store
-from .usage_cost import TokenUsage, token_cost, usage_cost
+from .usage_cost import TokenUsage, token_cost, token_rates, usage_cost
 
 
 def format_usd_limit(limit: float) -> str:
@@ -113,17 +114,35 @@ def _candidates(normalized: str) -> list[str]:
     return [normalized, last, bare]
 
 
+def _starts(name: str, key: str) -> bool:
+    """Prefix match that never cuts a number in two: ``gpt-4-1106-preview`` is
+    not a ``gpt-4.1``."""
+    if not name.startswith(key):
+        return False
+    return not (key[-1:].isdigit() and name[len(key) : len(key) + 1].isdigit())
+
+
+_matched: dict[tuple[int, int, str], str] = {}
+
+
 def _match(pricing: dict, model: str) -> str:
     """Longest pricing key that the model id starts with, or ''."""
     normalized = (model or "").lower().strip()
+    # Called for every chunk of a streamed reply. Only the set of keys matters.
+    cached = _matched.get((id(pricing), len(pricing), normalized))
+    if cached is not None:
+        return cached
     best = ""
     for name in _candidates(normalized):
         canon = _canonical(name)
         for key in pricing:
             if key == "default" or len(key) <= len(best):
                 continue
-            if name.startswith(key) or canon.startswith(_canonical(key)):
+            if _starts(name, key) or _starts(canon, _canonical(key)):
                 best = key
+    if len(_matched) >= 4096:
+        _matched.clear()
+    _matched[(id(pricing), len(pricing), normalized)] = best
     return best
 
 
@@ -138,9 +157,10 @@ def normalize_model_name(model: str) -> str:
     if not best and normalized and normalized not in _unpriced_logged:
         _unpriced_logged.add(normalized)
         logger.warning(
-            "No built-in price for model %r; priced at the default rate. "
+            "No built-in price for model %r; priced at $%s input / $%s output per 1M tokens. "
             "Set STEERPLANE_MODEL_PRICES to price it.",
             normalized,
+            *token_rates(MODEL_PRICING, normalized),
         )
     return best or normalized
 
@@ -521,6 +541,10 @@ class GatewayService:
 
     def __init__(self, db: Session):
         self.db = db
+
+    def release_db(self) -> None:
+        """Before waiting on a provider (see database.release_connection)."""
+        release_connection(self.db)
 
     def resolve_provider_key(self, api_key: APIKey, header_value: str | None) -> str:
         """Pick the upstream provider key from the X-LLM-API-Key header."""

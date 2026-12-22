@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
 from ..config import settings
-from ..db.database import get_db
+from ..db.database import frees_connection, get_db
 from ..services.gateway_actions import OpenAIStreamGate, ToolGate, openai_tool_names
 from ..services.gateway_service import (
     GatewayService,
@@ -91,6 +91,7 @@ def _provider_error_payload(resp: httpx.Response) -> dict:
 
 
 @router.post("/chat/completions")
+@frees_connection
 async def chat_completions(request: Request, db: Session = Depends(get_db)):
     """Proxy chat completions through SteerPlane enforcement."""
     svc = GatewayService(db)
@@ -223,6 +224,7 @@ async def chat_completions(request: Request, db: Session = Depends(get_db)):
                 owns_client=owns_client,
                 include_usage=bool((body.get("stream_options") or {}).get("include_usage")),
             )
+        svc.release_db()
         try:
             if provider == "anthropic":
                 resp = await client.post(target_url, headers=forward_headers, json=proxy_body)
@@ -405,6 +407,7 @@ async def _handle_streaming(
         headers=headers,
         json=body,
     )
+    svc.release_db()
     try:
         resp = await client.send(req, stream=True)
     except BaseException:
@@ -440,6 +443,7 @@ async def _handle_streaming(
     session_cost_before = svc.get_session_cost(session)
 
     async def stream_generator():
+        svc.release_db()
         try:
             async for line in resp.aiter_lines():
                 if not line.strip():
@@ -547,6 +551,7 @@ async def _handle_streaming(
                     break
 
                 # Forward the chunk immediately
+                svc.release_db()
                 for out in out_lines:
                     stream_state["chunks_forwarded"] += 1
                     yield f"{out}\n\n"
@@ -641,8 +646,8 @@ async def list_models(
 
     models = []
     for model_id, pricing in MODEL_PRICING.items():
-        if model_id == "default":
-            continue
+        if model_id == "default" or (model_id.startswith("claude-") and "-latest" in model_id):
+            continue  # "claude-opus-latest" is OpenRouter's name; Anthropic has no such id
         models.append(
             {
                 "id": model_id,

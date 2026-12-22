@@ -159,10 +159,42 @@ def anthropic_usage(usage: Any) -> TokenUsage | None:
     )
 
 
+# A model the table doesn't list yet is priced at the highest rate of its maker's
+# current models, so a cost limit stops a new model early rather than late.
+# Prices only: these are never matched as model names. Mirrored in the TS SDK.
+FAMILY_RATES: dict[str, dict[str, float]] = {
+    "claude-": {"input": 10.0, "output": 50.0},
+    "gpt-": {"input": 10.0, "output": 50.0},
+    "gemini-": {"input": 4.0, "output": 20.0},
+    "grok-": {"input": 4.0, "output": 12.0},
+    "deepseek-": {"input": 1.32, "output": 3.96},
+    "mistral-": {"input": 2.0, "output": 7.5},
+    "kimi-": {"input": 4.0, "output": 20.0},
+}
+
+
 def rates_for(table: Mapping[str, Any], key: str) -> Mapping[str, Any]:
-    """The price-table row for a resolved model key (``default`` if unknown)."""
+    """The price-table row for a resolved model key. A model without a row gets
+    its family's rates, and ``default`` when it has no family either."""
     row = table.get(key)
-    return row if isinstance(row, Mapping) else table["default"]
+    if isinstance(row, Mapping):
+        return row
+    # "openai/gpt-9" and "us.anthropic.claude-9-v1:0" name their family too.
+    name = f".{(key or '').rsplit('/', 1)[-1]}"
+    if ".gpt-oss" not in name:  # open weights, served cheaply by many hosts
+        for family, rates in FAMILY_RATES.items():
+            if f".{family}" in name:
+                return rates
+    return table["default"]
+
+
+def token_rates(table: Mapping[str, Any], key: str, prompt_tokens: int = 0) -> tuple[float, float]:
+    """(input, output) USD per 1M tokens for a call with this many prompt tokens."""
+    rates = rates_for(table, key)
+    long_context = rates.get("long_context")
+    if isinstance(long_context, Mapping) and prompt_tokens > int(long_context["threshold"]):
+        rates = long_context
+    return float(rates["input"]), float(rates["output"])
 
 
 def usage_cost(table: Mapping[str, Any], key: str, usage: TokenUsage) -> float:
@@ -174,13 +206,7 @@ def usage_cost(table: Mapping[str, Any], key: str, usage: TokenUsage) -> float:
     it is not inferred from where a globally routed request happened to run.
     """
     rates = rates_for(table, key)
-    in_rate = float(rates["input"])
-    out_rate = float(rates["output"])
-
-    long_context = rates.get("long_context")
-    if isinstance(long_context, Mapping) and usage.prompt_tokens > int(long_context["threshold"]):
-        in_rate = float(long_context["input"])
-        out_rate = float(long_context["output"])
+    in_rate, out_rate = token_rates(table, key, usage.prompt_tokens)
 
     fast = rates.get("fast")
     if usage.speed == "fast" and isinstance(fast, Mapping):

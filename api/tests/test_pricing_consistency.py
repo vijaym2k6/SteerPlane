@@ -101,6 +101,14 @@ _SDK_COST = _REPO_ROOT / "sdk" / "steerplane" / "usage_cost.py"
 _API_COST = _REPO_ROOT / "api" / "app" / "services" / "usage_cost.py"
 
 
+def test_family_prices_are_the_same_in_typescript():
+    from api.app.services.usage_cost import FAMILY_RATES
+
+    text = _TS_FILE.read_text("utf-8")
+    match = re.search(r"FAMILY_RATES[^=]*=\s*(\{.*?\})\s*;", text, re.DOTALL)
+    assert match and json.loads(match.group(1)) == FAMILY_RATES
+
+
 def test_sdk_and_api_cost_code_is_byte_identical():
     assert _SDK_COST.read_bytes().replace(b"\r\n", b"\n") == _API_COST.read_bytes().replace(
         b"\r\n", b"\n"

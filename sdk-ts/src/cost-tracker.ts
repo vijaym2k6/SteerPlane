@@ -6,7 +6,7 @@
  */
 
 import { CostLimitExceeded } from "./errors.js";
-import { MODEL_PRICING, normalizeModelName } from "./model-pricing.js";
+import { MODEL_PRICING, pricePerToken } from "./model-pricing.js";
 
 /**
  * Per-token pricing, derived from the canonical per-1M table in
@@ -79,8 +79,7 @@ export class CostTracker {
     const useModel = stepModel ?? this.model;
     // Resolve dated/versioned names (e.g. "gpt-4o-2024-08-06") the same way
     // pricePerToken and the gateway do.
-    const pricing =
-      DEFAULT_PRICING[normalizeModelName(useModel)] ?? DEFAULT_PRICING["default"];
+    const pricing = pricePerToken(useModel, inputTokens || Math.floor(totalTokens / 2));
 
     let cost: number;
 

@@ -10,11 +10,13 @@ To switch to PostgreSQL, set the environment variable:
 SQLite is the default for easy local development.
 """
 
+import functools
 import os
 from pathlib import Path
 
 from sqlalchemy import create_engine, event
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
+from starlette.requests import Request
 
 from .url import resolve_database_url
 
@@ -35,6 +37,9 @@ engine = create_engine(
     # PostgreSQL-specific: pool size for production
     pool_size=10 if DATABASE_URL.startswith("postgresql") else 5,
     max_overflow=20 if DATABASE_URL.startswith("postgresql") else 0,
+    # The gateway runs on one event loop: waiting long for a connection would
+    # hold up every other call too.
+    pool_timeout=5,
 )
 
 if DATABASE_URL.startswith("sqlite") and ":memory:" not in DATABASE_URL:
@@ -78,6 +83,44 @@ def init_db():
     cfg.set_main_option("script_location", str(api_root / "alembic"))
     cfg.set_main_option("sqlalchemy.url", DATABASE_URL)
     command.upgrade(cfg, "head")
+
+
+def release_connection(db) -> None:
+    """Hand this session's connection back to the pool before a long wait.
+
+    A model can take a minute to answer. A request that kept its connection
+    meanwhile would, with enough others doing the same, leave none for anyone. What was read stays usable, and the next
+    query takes a connection again by itself.
+    """
+    keep = db.expire_on_commit
+    db.expire_on_commit = False
+    try:
+        db.commit()
+    finally:
+        db.expire_on_commit = keep
+
+
+def frees_connection(route):
+    """For async routes on the hot path: hold a connection only while using it.
+
+    The body is read before anything takes a connection, since a slow upload
+    would keep one. It is given back before the reply is sent, since the row
+    written after the reply needs one itself: with enough calls finishing
+    together, each would wait for the others.
+    """
+
+    @functools.wraps(route)
+    async def wrapped(*args, **kwargs):
+        request = kwargs.get("request") or next((a for a in args if isinstance(a, Request)), None)
+        if request is not None:
+            await request.body()
+        response = await route(*args, **kwargs)
+        db = kwargs.get("db") or next((a for a in args if isinstance(a, Session)), None)
+        if db is not None:
+            release_connection(db)
+        return response
+
+    return wrapped
 
 
 def get_db():

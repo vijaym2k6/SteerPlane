@@ -7,7 +7,7 @@ Enforces cost limits and projects final cost.
 
 from dataclasses import dataclass, field
 from .exceptions import CostLimitExceeded
-from .pricing import MODEL_PRICING, _PER_MILLION, normalize_model_name
+from .pricing import MODEL_PRICING, _PER_MILLION, price_per_token
 
 
 # Per-token pricing, derived from the canonical per-1M table in pricing.py so the
@@ -86,7 +86,7 @@ class CostTracker:
         use_model = model or self.model
         # Resolve dated/versioned names (e.g. "gpt-4o-2024-08-06") the same way
         # pricing.calculate_cost and the gateway do.
-        pricing = DEFAULT_PRICING.get(normalize_model_name(use_model), DEFAULT_PRICING["default"])
+        pricing = price_per_token(use_model, input_tokens or total_tokens // 2)
 
         if cost_override is not None:
             cost = cost_override

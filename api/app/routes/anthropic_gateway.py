@@ -42,7 +42,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
-from ..db.database import get_db
+from ..db.database import frees_connection, get_db
 from ..services.gateway_actions import AnthropicStreamGate, ToolGate, anthropic_tool_names
 from ..services.gateway_service import (
     gateway_state_store,
@@ -246,6 +246,7 @@ def _client_for(request: Request) -> tuple[httpx.AsyncClient, bool]:
 
 
 @router.post("/messages")
+@frees_connection
 async def create_message(request: Request, db: Session = Depends(get_db)):
     """Proxy an Anthropic Messages request through SteerPlane's limits."""
     svc = GatewayService(db)
@@ -310,6 +311,7 @@ async def create_message(request: Request, db: Session = Depends(get_db)):
             start_time=start_time,
         )
 
+    svc.release_db()
     try:
         resp = await client.post(target_url, headers=headers, content=raw_body)
     except httpx.TimeoutException:
@@ -452,6 +454,7 @@ async def _relay_stream(
     """Relay an Anthropic SSE stream event by event, metering it as it goes."""
     session_header = {"X-SteerPlane-Session-ID": session.session_id}
     req = client.build_request("POST", target_url, headers=headers, content=raw_body)
+    svc.release_db()
     try:
         resp = await client.send(req, stream=True)
     except httpx.TimeoutException:
@@ -553,6 +556,7 @@ async def _relay_stream(
                         break
                     event, buffer = buffer[: match.end()], buffer[match.end() :]
                     out = handle(event)
+                    svc.release_db()
                     yield out
                     if state["terminated"]:
                         return
@@ -602,6 +606,7 @@ async def _relay_stream(
 
 
 @router.post("/messages/count_tokens")
+@frees_connection
 async def count_tokens(request: Request, db: Session = Depends(get_db)):
     """Forward a token count to Anthropic. Needs a valid key; isn't a billed step."""
     svc = GatewayService(db)
@@ -611,6 +616,7 @@ async def count_tokens(request: Request, db: Session = Depends(get_db)):
 
     raw_body = await request.body()
     client, owns_client = _client_for(request)
+    svc.release_db()
     try:
         resp = await client.post(
             _upstream_url("/v1/messages/count_tokens", request),

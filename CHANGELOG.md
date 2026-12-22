@@ -3,6 +3,40 @@
 All notable changes to SteerPlane are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.6.1]
+
+Up-to-date prices for 284 models, cost limits that hold for brand-new models and very long prompts,
+and a gateway that stays responsive when many slow calls run at once.
+
+### Added
+- **Prices for 176 more models** (284 in all), read from the makers' own pricing pages on
+  22 December 2026, and from OpenRouter's catalogue where a maker shows no price: GPT-6.3 Astra,
+  GPT-6.2 Astra / Sol / Cyber, GPT-6.1 Terra, Claude Opus 5.6 and Sonnet 5.6, Gemini 4 and Helium,
+  Grok 4.3 to 4.7, DeepSeek V4.1 and V4 Pro, Mistral 5, Qwen 3.5 to 4, Kimi K2.5 to K3.1, GLM 4.5 to
+  5.4, MiniMax M2.5 to M4, Meta Muse, Llama 3.1 to 4, Amazon Nova, Cohere, Perplexity and
+  embedding models.
+- **Rates for very long prompts** (`long_context`) for OpenAI, Gemini Pro, Grok, Qwen and MiniMax
+  models. `price_per_token(model, prompt_tokens)` and `pricePerToken(model, promptTokens)` take the
+  prompt size.
+
+### Changed
+- **A model that isn't in the table yet is priced at its family's highest current rate** (GPT, Claude,
+  Gemini, Grok, DeepSeek, Mistral, Kimi) instead of a flat $2 per 1M tokens, so a cost limit stops it
+  early rather than late. Other unknown models keep the $2 estimate. Both are still logged once with
+  the line to set the real price.
+- **Updated prices:** GPT-5.6 Sol is $5 / $30, Mistral Large 4 is $0.70 / $2.10, Gemini 4 Argon is
+  $4 / $20. Gemini 3.8 and 3.6 Flash use the price Google has announced from 1 January 2027, and
+  DeepSeek its peak-hours price.
+
+### Fixed
+- **`set_model_price()` / `setModelPrice()` were ignored for steps logged by hand** with token counts;
+  they applied only to calls `@guard` counted by itself.
+- **The gateway kept a database connection for as long as a model took to answer.** About 30 slow
+  calls at once could use up the pool and hold up every other call. It now gives the connection back
+  while waiting, and before it replies.
+- An older model id is no longer read as a newer one with a similar number (`gpt-4-1106-preview` was
+  priced as GPT-4.1).
+
 ## [1.2.6]
 
 Cursor support, with limits that work in the middle of a turn, and faster coding-agent hooks.
