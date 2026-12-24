@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from ..db.database import get_db
 from ..security import RunAuthContext, resolve_run_auth
-from ..services.run_service import RunService
+from ..services.run_service import RunEnded, RunService
 from ..schemas import (
     StartRunRequest,
     LogStepRequest,
@@ -70,19 +70,22 @@ def log_step(
         raise HTTPException(status_code=404, detail=f"Run {req.run_id} not found")
     _authorize_write(run, auth)
 
-    service.log_step(
-        run_id=req.run_id,
-        step_number=req.step_number,
-        action=req.action,
-        tokens=req.tokens,
-        cost_usd=req.cost_usd,
-        latency_ms=req.latency_ms,
-        status=req.status,
-        error=req.error,
-        metadata=req.metadata,
-    )
-    # A run ended from outside (e.g. `steerplane runs kill`) is told so on its
-    # next step: the step is still recorded, and the SDK stops on the 409.
+    try:
+        service.log_step(
+            run_id=req.run_id,
+            step_number=req.step_number,
+            action=req.action,
+            tokens=req.tokens,
+            cost_usd=req.cost_usd,
+            latency_ms=req.latency_ms,
+            status=req.status,
+            error=req.error,
+            metadata=req.metadata,
+        )
+    except RunEnded as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    # A run stopped from outside (the dashboard, `steerplane runs kill`) says so
+    # on its next step: the step is recorded, and the package stops on the 409.
     if run.status == "terminated":
         raise HTTPException(
             status_code=409,

@@ -78,7 +78,7 @@ class KeyListResponse(BaseModel):
 # ─── Endpoints ───────────────────────────────────────────
 
 
-@router.post("/", response_model=KeyCreatedResponse, status_code=201)
+@router.post("", response_model=KeyCreatedResponse, status_code=201)
 def create_key(req: CreateKeyRequest, db: Session = Depends(get_db)):
     """Create a new API key. The raw key is shown only once — save it!"""
     raw_key = generate_api_key()
@@ -118,7 +118,7 @@ def create_key(req: CreateKeyRequest, db: Session = Depends(get_db)):
     )
 
 
-@router.get("/", response_model=KeyListResponse)
+@router.get("", response_model=KeyListResponse)
 def list_keys(db: Session = Depends(get_db)):
     """List all API keys (without the raw key)."""
     total = db.query(func.count(APIKey.id)).scalar()

@@ -4,14 +4,19 @@ SteerPlane API — Main Application
 FastAPI entry point with CORS, routes, and database initialization.
 """
 
+import math
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from .config import settings
 from .db.database import init_db
 from .db.url import mask_database_password
+from .services.slashes import TrailingSlashMiddleware
 from .routes.runs import router as runs_router
 from .routes.telemetry import router as telemetry_router
 from .routes.policies import router as policies_router
@@ -52,7 +57,28 @@ app = FastAPI(
     docs_url="/docs",
     redoc_url="/redoc",
     lifespan=lifespan,
+    redirect_slashes=False,  # both spellings are served directly (services/slashes.py)
 )
+
+
+def _json_safe(value):
+    """NaN and infinity as text: JSON has no way to write them."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
+
+
+@app.exception_handler(RequestValidationError)
+async def _bad_input(request: Request, exc: RequestValidationError):
+    """FastAPI's own 422, which repeats the bad value and so crashed on a NaN."""
+    return JSONResponse(
+        status_code=422, content={"detail": _json_safe(jsonable_encoder(exc.errors()))}
+    )
+
 
 # CORS — allow dashboard to connect
 app.add_middleware(
@@ -62,6 +88,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Added last, so it runs first.
+app.add_middleware(TrailingSlashMiddleware)
 
 # Register routes
 app.include_router(runs_router)

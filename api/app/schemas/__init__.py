@@ -6,26 +6,39 @@ Request and response schemas for the API endpoints.
 
 from pydantic import BaseModel, Field, field_validator
 from datetime import datetime
-from typing import Optional
+from typing import Annotated, Optional
 
 
 # ──────────────── Request Schemas ────────────────
 
 
+# What the database columns hold: whole numbers up to 2^31 - 1, names up to 200
+# characters, run IDs up to 50. NaN and infinity would make every later total
+# meaningless, and a negative number would lower a total that limits rely on.
+MAX_COUNT = 2_000_000_000
+MAX_USD = 1_000_000_000.0
+
+RunId = Annotated[str, Field(min_length=1, max_length=50)]
+Count = Annotated[int, Field(ge=0, le=MAX_COUNT)]
+Usd = Annotated[float, Field(ge=0, le=MAX_USD, allow_inf_nan=False)]
+
+
 class StartRunRequest(BaseModel):
-    run_id: str = Field(..., description="Unique run identifier")
+    run_id: RunId = Field(..., description="Unique run identifier")
     agent_name: str = Field(default="default_agent", description="Agent name")
-    max_cost_usd: float = Field(default=50.0, description="Maximum cost limit")
-    max_steps: int = Field(default=200, description="Maximum step limit")
+    max_cost_usd: Usd = Field(default=50.0, description="Maximum cost limit")
+    max_steps: Count = Field(default=200, description="Maximum step limit")
 
 
 class LogStepRequest(BaseModel):
     run_id: str = Field(..., description="Run ID this step belongs to")
-    step_number: int = Field(..., description="Step sequence number")
+    step_number: Count = Field(..., description="Step sequence number")
     action: str = Field(..., description="Action name (e.g., search_web)")
-    tokens: int = Field(default=0, description="Total tokens used")
-    cost_usd: float = Field(default=0.0, description="Cost in USD")
-    latency_ms: float = Field(default=0.0, description="Latency in milliseconds")
+    tokens: Count = Field(default=0, description="Total tokens used")
+    cost_usd: Usd = Field(default=0.0, description="Cost in USD")
+    latency_ms: float = Field(
+        default=0.0, allow_inf_nan=False, description="Latency in milliseconds"
+    )
     status: str = Field(default="completed", description="Step status")
     error: Optional[str] = Field(default=None, description="Error message if failed")
     metadata: dict = Field(default_factory=dict, description="Additional metadata")
@@ -34,10 +47,10 @@ class LogStepRequest(BaseModel):
 class EndRunRequest(BaseModel):
     run_id: str = Field(..., description="Run ID to end")
     status: str = Field(default="completed", description="Final run status")
-    total_cost: Optional[float] = Field(
+    total_cost: Optional[Usd] = Field(
         default=None, description="Total run cost. Omit to keep the total recorded from steps."
     )
-    total_steps: Optional[int] = Field(
+    total_steps: Optional[Count] = Field(
         default=None, description="Total steps executed. Omit to keep the recorded count."
     )
     error: Optional[str] = Field(default=None, description="Error if failed/terminated")
