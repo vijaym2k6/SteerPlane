@@ -3,6 +3,11 @@
 All notable changes to SteerPlane are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- **npm: `require("steerplane")` works** on Node 20.19, 22.12 and later; it failed before. `import` is unchanged.
+
 ## [1.6.2]
 
 Claude Code: scripts are read before they run, hooks can be installed where an agent can't remove
