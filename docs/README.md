@@ -1,6 +1,6 @@
 # SteerPlane Documentation
 
-Welcome to the SteerPlane v1.6.2 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
+Welcome to the SteerPlane v1.6.3 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
 
 ## Documentation Pages
 
@@ -28,6 +28,11 @@ Welcome to the SteerPlane v1.6.2 documentation. **The safety layer for the AGI e
                                          │   Dashboard   │
                                          └───────────────┘
 ```
+
+## What's New in v1.6.3
+
+- **Claude Code with your own server:** installing again replaces the hooks instead of adding a second one, and uninstall removes them all.
+- **`require("steerplane")` works** in Node projects that don't use `import`.
 
 ## What's New in v1.6.2
 

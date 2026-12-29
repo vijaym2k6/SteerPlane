@@ -148,6 +148,11 @@ tamper-proof record of every decision. [See plans](https://www.steerplane.com/pl
   [security policy](https://github.com/vijaym2k6/SteerPlane/blob/main/SECURITY.md).
 - Maintained by Vijay M (Founder) and Sriraksha (Co-Founder).
 
+## What's new in 1.6.3
+
+- **Claude Code with your own server:** installing again replaces the hooks instead of adding a second
+  one, and uninstall removes them all. SteerPlane Cloud wasn't affected.
+
 ## What's new in 1.6.2
 
 - **Scripts are read before Claude Code runs them.** You are asked when a script deletes files, cloud

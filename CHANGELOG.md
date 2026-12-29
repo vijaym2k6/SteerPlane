@@ -3,9 +3,14 @@
 All notable changes to SteerPlane are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.6.3]
 
 ### Fixed
+- **Claude Code hooks for your own server were added again on every install, and uninstall left them
+  behind.** The leftover hook refuses tool calls once that server is gone. If you uninstalled an
+  earlier version, run `steerplane claude-code uninstall` once more with this one. SteerPlane Cloud
+  wasn't affected.
+- **Settings files saved with a byte order mark** (some Windows editors) are read.
 - **npm: `require("steerplane")` works** on Node 20.19, 22.12 and later; it failed before. `import` is unchanged.
 
 ## [1.6.2]

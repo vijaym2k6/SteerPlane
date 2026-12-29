@@ -204,7 +204,7 @@ def save_key(key: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     data: dict = {}
     try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
+        loaded = json.loads(path.read_text(encoding="utf-8-sig"))
         data = loaded if isinstance(loaded, dict) else {}
     except (OSError, ValueError):
         pass
