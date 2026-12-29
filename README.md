@@ -555,17 +555,19 @@ export STEERPLANE_API_KEY=sk_sp_your_steerplane_key  # a key from `steerplane ke
 steerplane claude-code install                       # this project, just you (.claude/settings.local.json)
 # --scope project  -> .claude/settings.json (shared with the repo)
 # --scope user     -> ~/.claude/settings.json (every project)
+# --scope managed  -> a system folder only an administrator can change (every project and user)
 ```
 
 Leave out `STEERPLANE_API_URL` to use SteerPlane Cloud. `install` writes the server's address into the hooks, so they keep using it whatever environment Claude Code starts in. `STEERPLANE_API_KEY` must be set wherever Claude Code runs; add `--save-key` to store it in the settings file instead (refused for `--scope project`, which goes into git). Restart Claude Code afterwards.
 
 What happens then:
 - **Each tool call is checked before it runs**, and refused if SteerPlane can't be reached. Active policies whose name starts with `claude-code` apply: deny, allow and approval patterns match the tool name or `Tool(argument)`, for example `Bash(*rm -rf*)`, `Write(*.env)` or `Bash(git push*)`. An approval pattern makes Claude Code ask you. Other policies don't apply to Claude Code, and `claude-code` policies aren't sent to SDK runs.
-- **Tokens and cost are counted.** After each step the hook reads the new token usage from the session transcript and sends it once per model call. Only message ids, model names and token counts leave your machine, never prompts, replies, file contents or tool output. The server prices it.
+- **Scripts are read first.** When a command starts a script (`python cleanup.py`, `npm run wipe`, inline code), the hook reads it on your machine and Claude Code asks you if it deletes files, cloud resources or database content, or can't be read beforehand. Only the kind of finding, the file name and the line are sent, never the script's text. It is a text check, not a sandbox: a compiled program, or a target worked out while the script runs, isn't seen.
+- **Tokens and cost are counted.** After each step the hook reads the new token usage from the session transcript and sends it once per model call. Only message ids, model names and token counts are sent, never prompts, replies, file contents or tool output. The server prices it.
 - **Limits hold.** Once the session passes the key's cost limit, the key passes its monthly budget, or the run passes `STEERPLANE_MAX_TOKENS_PER_RUN` (server setting, 0 = no token limit), the next prompt and tool call are refused. Raise the limit and the same session carries on.
 - **The run ends with the session.** It shows as completed when Claude Code exits, or after 30 minutes without activity, and opens again if the session is resumed.
 
-If the server can't be reached, usage is kept and sent with the next event; `steerplane claude-code hook --fail-closed` refuses new prompts until it answers. `steerplane claude-code uninstall` removes the hooks and keeps your other hooks. If Claude Code's model calls also go through the gateway (`ANTHROPIC_BASE_URL`), the hook doesn't send usage, so nothing is counted twice. SteerPlane Cloud adds more checks for Claude Code on top of these.
+If the server can't be reached, usage is kept and sent with the next event; `steerplane claude-code hook --fail-closed` refuses new prompts until it answers. `steerplane claude-code uninstall` removes the hooks and keeps your other hooks. An agent that runs as you can also edit settings files you can edit; `--scope managed` puts the hooks where only an administrator can. For the script check to be as protected, install SteerPlane itself with an administrator's Python too: in your own Python folder an agent could edit its files. The check SteerPlane's server makes on every tool call doesn't depend on that. If Claude Code's model calls also go through the gateway (`ANTHROPIC_BASE_URL`), the hook doesn't send usage, so nothing is counted twice. SteerPlane Cloud adds more checks for Claude Code on top of these.
 
 ### One command for every coding agent
 
@@ -859,7 +861,7 @@ MIT — see [LICENSE](LICENSE) for details.
 
 <p align="center">
   <img src="assets/logo.jpg" alt="SteerPlane" width="48" /><br>
-  <b>SteerPlane v1.6.1</b><br>
+  <b>SteerPlane v1.6.2</b><br>
   <a href="https://www.steerplane.com">steerplane.com</a> · <a href="PATENTS.md">Patent Published, pending</a><br>
   <em>"Ship agents. Not incidents."</em>
 </p>

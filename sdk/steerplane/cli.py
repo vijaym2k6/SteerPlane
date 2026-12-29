@@ -369,11 +369,13 @@ def claude_code_group():
 @claude_code_group.command("install")
 @click.option(
     "--scope",
-    type=click.Choice(["local", "project", "user"]),
+    type=click.Choice(["local", "project", "user", "managed"]),
     default="local",
     show_default=True,
     help="local = .claude/settings.local.json (just you, this project); "
-    "project = .claude/settings.json (shared); user = ~/.claude/settings.json (every project).",
+    "project = .claude/settings.json (shared); user = ~/.claude/settings.json (every project); "
+    "managed = a system folder only an administrator can change, so an agent running as you can't "
+    "remove the hooks (every project, every user of this computer).",
 )
 @click.option("--url", default=None, help="Hook URL, if you run your own SteerPlane server.")
 @click.option(
@@ -394,13 +396,28 @@ def claude_code_install(scope, url, save_key):
         sys.exit(1)
     try:
         path = claude_code.install(scope, url=url, key=shell_key if save_key else None)
+    except claude_code.NeedsAdmin as exc:
+        shell = "PowerShell opened as administrator" if sys.platform == "win32" else "your terminal"
+        click.echo(f"This folder needs an administrator. To finish, run this in {shell}:")
+        click.echo(f"\n{exc.command()}\n")
+        click.echo("Then restart Claude Code.")
+        sys.exit(1)
     except (ValueError, OSError) as exc:
         click.echo(click.style(f"[X] {exc}", fg="red"))
         sys.exit(1)
     click.echo(click.style(f"[OK] SteerPlane hooks written to {path}", fg="green"))
     click.echo(f"     Server: {url or claude_code.hook_url()}")
     if save_key:
-        click.echo("     Your key is stored in that file's env. Keep the file out of git.")
+        if scope == "managed":
+            click.echo(
+                "     Your key is stored in that file, which every user of this computer can read."
+            )
+            click.echo(
+                "     The script check runs from this Python folder. To keep an agent from editing it "
+                "there, install SteerPlane with an administrator's Python."
+            )
+        else:
+            click.echo("     Your key is stored in that file's env. Keep the file out of git.")
     elif not shell_key.startswith("sk_sp_"):
         click.echo(
             "Next: set STEERPLANE_API_KEY to your SteerPlane key (it starts with sk_sp_) "
@@ -410,12 +427,18 @@ def claude_code_install(scope, url, save_key):
 
 
 @claude_code_group.command("uninstall")
-@click.option("--scope", type=click.Choice(["local", "project", "user"]), default="local")
+@click.option(
+    "--scope", type=click.Choice(["local", "project", "user", "managed"]), default="local"
+)
 def claude_code_uninstall(scope):
     """Remove SteerPlane's hooks from a Claude Code settings file."""
     from . import claude_code
 
-    path = claude_code.uninstall(scope)
+    try:
+        path = claude_code.uninstall(scope)
+    except PermissionError:
+        click.echo(click.style("[X] Only an administrator can remove these hooks.", fg="red"))
+        sys.exit(1)
     click.echo(f"SteerPlane hooks removed from {path}" if path else "No settings file found.")
 
 
@@ -430,7 +453,18 @@ def claude_code_hook(fail_closed, url):
     """Run by Claude Code on each hook event (reads the event from stdin)."""
     from . import claude_code
 
-    out = claude_code.safe_run_hook(sys.stdin.read(), fail_closed=fail_closed, url=url)
+    out = claude_code.safe_run_hook(claude_code.read_stdin(), fail_closed=fail_closed, url=url)
+    if out:
+        click.echo(json.dumps(out))
+
+
+@claude_code_group.command("check-script")
+@click.option("--url", default=None, help="Hook URL (written by install).")
+def claude_code_check_script(url):
+    """Run by Claude Code before a shell command: reads the scripts it would start."""
+    from . import claude_code
+
+    out = claude_code.check_script(claude_code.read_stdin(), url=url)
     if out:
         click.echo(json.dumps(out))
 

@@ -114,3 +114,28 @@ def resolve_localhost(url: str) -> tuple[str, bool]:
         _loopback_choice[key] = host
     netloc = f"{host}:{port}" if host == "127.0.0.1" else f"[{host}]:{port}"
     return urlunsplit(parts._replace(netloc=netloc)), True
+
+
+def hook_python() -> tuple[str, tuple[str, ...]]:
+    """This Python and the options hooks start it with, for a coding agent's settings.
+
+    ``python -m`` looks in the current folder first, which for a hook is the project
+    the agent can write to: a planted ``steerplane`` or ``json.py`` there would replace
+    the check. These options keep that folder and ``PYTHONPATH`` out. The path is not
+    resolved through links: a virtual environment's Python is one, and the program it
+    points to doesn't have SteerPlane.
+    """
+    import os
+    import site
+    import sys
+    from pathlib import Path
+
+    exe = Path(os.path.abspath(sys.executable)).as_posix()
+    home = os.path.normcase(str(Path(__file__).resolve().parent.parent))
+    extra = [p for p in os.getenv("PYTHONPATH", "").split(os.pathsep) if p]
+    if home in (os.path.normcase(str(Path(p).resolve())) for p in extra):
+        return exe, ("-P",) if sys.version_info >= (3, 11) else ()
+    if sys.version_info >= (3, 11):
+        return exe, ("-E", "-P")
+    user = os.path.normcase(str(Path(site.getusersitepackages() or ".").resolve()))
+    return exe, ("-E",) if home == user else ("-I",)

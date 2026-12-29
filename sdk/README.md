@@ -148,6 +148,15 @@ tamper-proof record of every decision. [See plans](https://www.steerplane.com/pl
   [security policy](https://github.com/vijaym2k6/SteerPlane/blob/main/SECURITY.md).
 - Maintained by Vijay M (Founder) and Sriraksha (Co-Founder).
 
+## What's new in 1.6.2
+
+- **Scripts are read before Claude Code runs them.** You are asked when a script deletes files, cloud
+  resources or database content. The script is read on your machine and its text never leaves it.
+- **Hooks an agent can't remove:** `steerplane claude-code install --scope managed` puts them where
+  only an administrator can change them.
+- **Old chats aren't charged to a new key.** What a chat used before SteerPlane isn't counted.
+- After upgrading, run `steerplane claude-code install` again.
+
 ## What's new in 1.6.1
 
 - **Prices for 284 models**, including GPT-6.3 Astra, Claude Opus 5.6, Gemini 4, Grok 4.7, DeepSeek

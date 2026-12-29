@@ -25,13 +25,15 @@ Usage:
     run.end()
 """
 
-__version__ = "1.6.1"
+__version__ = "1.6.2"
 
 import sys as _sys
 
 # A coding agent starts `python -m steerplane.agent_hooks hook ...` before every
 # action. The hook needs none of the SDK below, and loading it takes a second.
-_HOOK_ONLY = _sys.argv[:1] == ["-m"] and "steerplane.agent_hooks" in _sys.orig_argv[1:6]
+_HOOK_ONLY = _sys.argv[:1] == ["-m"] and any(
+    f"steerplane.{name}" in _sys.orig_argv[1:6] for name in ("agent_hooks", "claude_code")
+)
 
 if not _HOOK_ONLY:
     from .guard import guard, SteerPlane

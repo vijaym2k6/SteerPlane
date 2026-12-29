@@ -1,6 +1,6 @@
 # SteerPlane Documentation
 
-Welcome to the SteerPlane v1.6.1 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
+Welcome to the SteerPlane v1.6.2 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
 
 ## Documentation Pages
 
@@ -28,6 +28,13 @@ Welcome to the SteerPlane v1.6.1 documentation. **The safety layer for the AGI e
                                          │   Dashboard   │
                                          └───────────────┘
 ```
+
+## What's New in v1.6.2
+
+- **Scripts are read before Claude Code runs them.** The hook reads the scripts a command would start and asks you when one deletes files, cloud resources or database content, or can't be read beforehand. The reading happens on your machine: the kind of finding, file name and line are sent, never the script's text. It is a text check, not a sandbox.
+- **Hooks an agent can't remove.** `steerplane claude-code install --scope managed` puts them in the system folder only an administrator can change.
+- **Old chats aren't charged to a new key.** What a chat used before SteerPlane first saw it is no longer counted.
+- **Safer hooks.** They no longer load Python files from the project folder. Run `install` again after upgrading.
 
 ## What's New in v1.6.1
 
