@@ -263,3 +263,57 @@ def test_arguments_are_capped(env):
     _post(env, "codex", _tool("apply_patch", "Edit", many))
     step = [s for s in env.steps() if s.action.startswith("tool:")][0]
     assert step is not None
+
+
+# --- a chat older than SteerPlane --------------------------------------------------------
+
+
+def _chat(event, *ids, session="old", tokens=100_000):
+    usage = [
+        {"message_id": i, "model": "gpt-4o-mini", "input_tokens": tokens, "output_tokens": 10}
+        for i in ids
+    ]
+    return {"hook_event_name": event, "session_id": session, "steerplane_usage": usage}
+
+
+def _llm(env):
+    return [s for s in env.steps() if s.action.startswith("llm:")]
+
+
+def test_an_old_chat_is_not_charged_for_what_it_used_before(env):
+    assert _post(env, "antigravity", _chat("UserPromptSubmit", "a", "b"))["decision"] is None
+    assert _llm(env) == []
+    _post(env, "antigravity", _chat("Stop", "a", "b", "c"))  # the old ones are never charged
+    (step,) = _llm(env)
+    assert step.metadata_json["messages"] == 1
+    # Now it is a chat we know, so usage sent with a prompt counts.
+    _post(env, "antigravity", _chat("UserPromptSubmit", "d"))
+    assert len(_llm(env)) == 2
+
+
+def test_a_new_chat_is_charged_even_when_its_usage_comes_with_the_next_prompt(env):
+    _post(env, "antigravity", {"hook_event_name": "UserPromptSubmit", "session_id": "new"})
+    _post(env, "antigravity", _chat("UserPromptSubmit", "a", session="new"))
+    assert len(_llm(env)) == 1
+
+
+def test_a_long_history_sent_in_parts_is_not_charged(env):
+    first, second = [f"a{i}" for i in range(500)], [f"b{i}" for i in range(500)]
+    _post(env, "antigravity", _chat("PostToolUse", *first))
+    _post(env, "antigravity", _chat("PostToolUse", *second))
+    _post(env, "antigravity", _chat("UserPromptSubmit", "c"))
+    assert _llm(env) == []
+    _post(env, "antigravity", _chat("Stop", "d"))
+    assert len(_llm(env)) == 1
+
+
+def test_a_chat_with_a_run_is_charged_after_the_server_restarts(env):
+    _post(env, "antigravity", _chat("Stop", "a"))
+    reset_gateway_state()
+    _post(env, "antigravity", _chat("UserPromptSubmit", "b"))
+    assert len(_llm(env)) == 2
+
+
+def test_usage_without_a_session_id_is_always_charged(env):
+    _post(env, "antigravity", _chat("UserPromptSubmit", "a", session=""))
+    assert len(_llm(env)) == 1

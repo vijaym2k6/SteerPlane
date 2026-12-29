@@ -274,12 +274,31 @@ def test_antigravity_usage_reads_new_lines_once(tmp_path, server):
         "conversationId": "c1",
         "transcriptPath": str(transcript),
     }
-    ah.antigravity_handle(event, URL)
+    ah.antigravity_handle({**event, "hookEventName": "PostInvocation"}, URL)
     usage = server.bodies[-1]["steerplane_usage"]
     assert [u["input_tokens"] for u in usage] == [32453, 2192]  # cache is not inside input
     assert [u["cache_read_input_tokens"] for u in usage] == [0, 30404]
     ah.antigravity_handle(event, URL)
     assert "steerplane_usage" not in server.bodies[-1]  # nothing new
+
+
+def test_antigravity_old_chat_is_not_charged_when_steerplane_first_sees_it(tmp_path, server):
+    transcript = tmp_path / "old.jsonl"
+
+    def reply(step):
+        row = {"step_index": step, "model": "gemini-x", "input_tokens": step, "output_tokens": 1}
+        with transcript.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row) + "\n")
+
+    reply(1)
+    reply(2)
+    event = {"conversationId": "old", "transcriptPath": str(transcript)}
+    server.error = urllib.error.URLError("refused")  # even if the server is down at first
+    ah.antigravity_handle({**event, "hookEventName": "PreInvocation"}, URL)
+    server.error = None
+    reply(3)
+    ah.antigravity_handle({**event, "hookEventName": "PostInvocation"}, URL)
+    assert [u["input_tokens"] for u in server.bodies[-1]["steerplane_usage"]] == [3]
 
 
 def test_antigravity_over_limit_terminates_the_turn(server):
@@ -453,6 +472,55 @@ def test_copilot_usage_from_session_events(tmp_path, monkeypatch):
         }
     ]
     assert ah.copilot_usage({"session_id": "abc-123"}, state) == []
+
+
+def test_copilot_old_chat_is_charged_from_the_latest_prompt(tmp_path, server):
+    log = tmp_path / "events.jsonl"
+
+    def write(*rows):
+        with log.open("a", encoding="utf-8") as handle:
+            handle.writelines(json.dumps(r) + "\n" for r in rows)
+
+    def call(i):
+        usage = {"model": "m", "inputTokens": i, "outputTokens": 1}
+        return {"type": "session.usage_record", "id": f"r{i}", "data": {"usage": usage}}
+
+    prompt = {"type": "user.message", "data": {"content": "hi"}}
+    write(prompt, call(1), call(2), prompt, call(3))
+    event = {
+        "hook_event_name": "PreToolUse",
+        "session_id": "old",
+        "tool_name": "Bash",
+        "tool_input": {},
+        "transcript_path": str(log),
+    }
+    server.error = urllib.error.URLError("refused")
+    ah.copilot_handle(event, URL)
+    server.error = None
+    write(prompt, call(4))
+    ah.copilot_handle(event, URL)
+    assert [u["message_id"] for u in server.bodies[-1]["steerplane_usage"]] == [
+        "copilot:r3",
+        "copilot:r4",
+    ]
+
+
+def test_gemini_old_chat_is_not_charged_when_steerplane_first_sees_it(tmp_path, server):
+    chat = tmp_path / "chat.jsonl"
+    chat.write_text(json.dumps({"sessionId": "old", "kind": "main"}) + "\n")
+
+    def reply(i):
+        row = {"id": f"g{i}", "type": "gemini", "model": "m", "tokens": {"input": i, "output": 1}}
+        with chat.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row) + "\n")
+
+    reply(1)
+    event = {"session_id": "old", "transcript_path": str(chat)}
+    ah.gemini_handle({**event, "hook_event_name": "BeforeAgent"}, URL)
+    assert "steerplane_usage" not in server.bodies[-1]
+    reply(2)
+    ah.gemini_handle({**event, "hook_event_name": "AfterAgent"}, URL)
+    assert [u["message_id"] for u in server.bodies[-1]["steerplane_usage"]] == ["gemini:g2"]
 
 
 def test_copilot_session_id_cannot_leave_the_folder():

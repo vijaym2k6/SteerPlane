@@ -301,3 +301,53 @@ def test_run_needs_a_key(monkeypatch):
     monkeypatch.delenv("STEERPLANE_API_KEY")
     with pytest.raises(ValueError, match="no SteerPlane key"):
         everywhere.run(["aider"])
+
+
+# What each tool's own documentation says it sends.
+_THEIR_EVENTS = {
+    "droid": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Execute",
+        "tool_input": {"command": "ls"},
+    },
+    "augment": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "launch-process",
+        "tool_input": {"command": "ls"},
+    },
+    "goose": {
+        "event": "PreToolUse",
+        "tool_name": "shell",
+        "tool_input": {"command": "ls"},
+        "working_dir": "/work/shop",
+    },
+    "openhands": {
+        "event_type": "PreToolUse",
+        "tool_name": "terminal",
+        "tool_input": {"command": "ls"},
+        "working_dir": "/work/shop",
+    },
+    "grok": {
+        "hookEventName": "pre_tool_use",
+        "sessionId": "s1",
+        "toolName": "run_terminal_command",
+        "toolInput": {"command": "ls"},
+        "workspaceRoot": "/work/shop",
+    },
+}
+
+
+@pytest.mark.parametrize("tool", _THEIR_EVENTS)
+def test_field_names_each_tool_uses(server, tool):
+    out, code, _ = ah.generic_hook(json.dumps({"session_id": "s1", **_THEIR_EVENTS[tool]}), tool)
+    assert (out, code) == ({}, 0)
+    sent = server.calls[-1][0]
+    assert sent["session_id"] == "s1" and sent["steerplane_arguments"] == ["ls"]
+    assert sent["steerplane_tool_alias"] == "Bash"
+    if "working_dir" in _THEIR_EVENTS[tool] or "workspaceRoot" in _THEIR_EVENTS[tool]:
+        assert sent["cwd"] == "/work/shop"
+
+
+def test_a_prompt_event_named_the_goose_way_is_checked(server):
+    ah.generic_hook(json.dumps({"event": "UserPromptSubmit", "session_id": "s1"}), "goose")
+    assert server.calls[-1][0]["hook_event_name"] == "UserPromptSubmit"

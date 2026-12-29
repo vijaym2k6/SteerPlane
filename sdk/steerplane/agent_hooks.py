@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import content_scan
-from .utils import resolve_localhost
+from .utils import hook_python, resolve_localhost
 
 DEFAULT_SERVER = "https://cloud-api.steerplane.com"
 COMMAND_AGENTS = ("codex", "antigravity", "gemini-cli", "copilot", "cursor")
@@ -554,8 +554,17 @@ def antigravity_usage(event: dict, state: dict) -> list[dict]:
     conversation = str(event.get("conversationId") or "")
     if not isinstance(value, str) or not value:
         return []
+    from . import claude_code
+
     path = Path(os.path.expanduser(value))
     offsets = state.setdefault("offsets", {})
+    if value not in offsets:
+        # First look at this chat. If it starts with a prompt, what the chat holds
+        # already was used before SteerPlane. Saved now, so the starting point stays
+        # right even if the server can't be reached.
+        prompt = event.get("hookEventName") == "PreInvocation"
+        offsets[value] = claude_code.file_end(path) if prompt else 0
+        _save_state("antigravity", conversation, state)
     rows, offsets[value] = read_jsonl_rows(path, int(offsets.get(value) or 0))
     items = []
     for row in rows:
@@ -713,7 +722,14 @@ def gemini_usage(event: dict, state: dict) -> list[dict]:
             }
         )
         sent.add(msg_id)
+    first_look = "sent" not in state
     state["sent"] = sorted(sent)[-5000:]
+    if first_look:  # if it starts with a prompt, the chat's past calls came before SteerPlane
+        prompt = event.get("hook_event_name") == "BeforeAgent"
+        start = state if prompt else {**state, "sent": []}
+        _save_state("gemini-cli", str(event.get("session_id") or ""), start)
+        if prompt:
+            return []
     return items
 
 
@@ -790,6 +806,14 @@ def copilot_events_path(event: dict) -> Path | None:
     return base / "session-state" / session / "events.jsonl"
 
 
+def _is_user_message(line: str) -> bool:
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(row, dict) and row.get("type") == "user.message"
+
+
 def copilot_usage(event: dict, state: dict) -> list[dict]:
     """Token counts from Copilot CLI's ``session.usage_record`` events.
 
@@ -808,8 +832,14 @@ def copilot_usage(event: dict, state: dict) -> list[dict]:
     except OSError:
         return []
     sent = set(state.get("sent") or [])
+    first_look = "sent" not in state
     items = []
     for line in text.splitlines():
+        if first_look and '"user.message"' in line and _is_user_message(line):
+            # First time we see this chat, and Copilot has no prompt event: calls
+            # before the latest prompt were made before SteerPlane.
+            items = []
+            continue
         if '"session.usage_record"' not in line:
             continue
         try:
@@ -852,6 +882,10 @@ def copilot_usage(event: dict, state: dict) -> list[dict]:
         )
         sent.add(record_id)
     state["sent"] = sorted(sent)[-5000:]
+    if first_look:  # remember the old calls even if the server can't be reached now
+        new = {item["message_id"].removeprefix("copilot:") for item in items}
+        old = {"sent": sorted(sent - new)[-5000:]}
+        _save_state("copilot", str(event.get("session_id") or ""), {**state, **old})
     return items
 
 
@@ -1173,16 +1207,20 @@ def run_hook(agent: str, stdin_text: str, url: str | None = None) -> dict | None
 
 
 def python_exe() -> str:
-    return Path(sys.executable).resolve().as_posix()
+    return hook_python()[0]
+
+
+def _module() -> str:
+    return " ".join([*hook_python()[1], "-m steerplane.agent_hooks"])
 
 
 def posix_command(agent: str, url: str) -> str:
-    return f'"{python_exe()}" -m steerplane.agent_hooks hook {agent} --url {url}'
+    return f'"{python_exe()}" {_module()} hook {agent} --url {url}'
 
 
 def powershell_command(agent: str, url: str) -> str:
     exe = python_exe().replace("'", "''")
-    return f"& '{exe}' -m steerplane.agent_hooks hook {agent} --url '{url}'"
+    return f"& '{exe}' {_module()} hook {agent} --url '{url}'"
 
 
 def _is_ours(handler: Any) -> bool:
@@ -1310,7 +1348,7 @@ def copilot_file(url: str) -> dict:
         return {
             "type": "command",
             "exec": python_exe(),
-            "args": ["-m", "steerplane.agent_hooks", "hook", "copilot", "--url", url],
+            "args": [*_module().split(), "hook", "copilot", "--url", url],
             "timeoutSec": timeout,
         }
 
@@ -1941,6 +1979,11 @@ def generic_name(name: str | None) -> str:
     return cleaned if _GENERIC_NAME.fullmatch(cleaned or "") else "agent"
 
 
+def _first(event: dict, *names: str) -> str:
+    """The first of these fields holding text. Tools name the same thing differently."""
+    return next((v for n in names if isinstance(v := event.get(n), str) and v), "")
+
+
 def generic_hook(
     stdin_text: str, name: str, url: str | None = None
 ) -> tuple[dict | None, int, str]:
@@ -1962,13 +2005,10 @@ def generic_hook(
     if not isinstance(event, dict):
         reason = "SteerPlane: the hook got an event it couldn't read."
         return _generic_block(reason), 2, reason
-    kind = str(event.get("hook_event_name") or event.get("hookEventName") or "")
-    session = str(
-        event.get("session_id") or event.get("sessionId") or event.get("conversation_id") or ""
-    )
-    cwd = event.get("cwd") or event.get("workspace") or os.getenv("CLAUDE_PROJECT_DIR") or ""
-    if not isinstance(cwd, str):
-        cwd = ""
+    kind = _first(event, "hook_event_name", "hookEventName", "event_type", "event")
+    session = _first(event, "session_id", "sessionId", "conversation_id")
+    cwd = _first(event, "cwd", "working_dir", "workspaceRoot", "workspace")
+    cwd = cwd or os.getenv("CLAUDE_PROJECT_DIR") or ""
     items: list[dict] = []
     state: dict = {}
     transcript = event.get("transcript_path") or event.get("transcriptPath")
@@ -1977,10 +2017,12 @@ def generic_hook(
 
         state = _load_state(name, session or "default")
         offsets = dict(state.get("offsets") or {})
-        found, offsets[transcript] = claude_code.read_new_usage(
-            Path(transcript).expanduser(), int(offsets.get(transcript) or 0)
-        )
-        items = found
+        path = Path(transcript).expanduser()
+        if transcript not in offsets:
+            # If it starts with a prompt, what the chat holds came before SteerPlane.
+            offsets[transcript] = claude_code.file_end(path) if kind in _PROMPT_EVENTS else 0
+            _save_state(name, session or "default", {**state, "offsets": dict(offsets)})
+        items, offsets[transcript] = claude_code.read_new_usage(path, int(offsets[transcript] or 0))
         state = {**state, "offsets": offsets}
 
     def send(body: dict, timeout: float = _TIMEOUT_SEC) -> Verdict:
@@ -1991,11 +2033,11 @@ def generic_hook(
             _save_state(name, session or "default", state)
         return verdict
 
-    if kind in _PRE_TOOL_EVENTS or (not kind and event.get("tool_name")):
-        tool = str(event.get("tool_name") or event.get("toolName") or "")
+    if kind in _PRE_TOOL_EVENTS or (not kind and _first(event, "tool_name", "toolName")):
+        tool = _first(event, "tool_name", "toolName")
         tool_input = event.get("tool_input")
         if tool_input is None:
-            tool_input = event.get("toolArgs") or event.get("args")
+            tool_input = event.get("toolInput") or event.get("toolArgs") or event.get("args")
         if isinstance(tool_input, str):
             try:
                 tool_input = json.loads(tool_input)
@@ -2071,6 +2113,25 @@ _GENERIC_ALIASES = {
     "write_to_file": "Write",
     "replace_in_file": "Edit",
     "str_replace_editor": "Edit",
+    # Droid, Augment, Kiro, OpenHands, Kimi Code
+    "execute": "Bash",
+    "launch-process": "Bash",
+    "execute_bash": "Bash",
+    "terminal": "Bash",
+    "run_terminal_cmd": "Bash",
+    "run_terminal_command": "Bash",
+    "create": "Write",
+    "save-file": "Write",
+    "fs_write": "Write",
+    "writefile": "Write",
+    "applypatch": "Edit",
+    "str-replace-editor": "Edit",
+    "strreplacefile": "Edit",
+    "file_editor": "Edit",
+    "readfile": "Read",
+    "fs_read": "Read",
+    "fetchurl": "WebFetch",
+    "web-fetch": "WebFetch",
 }
 _CLAUDE_TOOLS = (
     "Bash", "Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "LS", "WebFetch",
@@ -2087,7 +2148,7 @@ def _generic_alias(tool: str) -> str:
 def generic_command(name: str, url: str | None = None) -> str:
     """The hook command to give a tool: works without the steerplane CLI's extras."""
     url = url or hook_url(generic_name(name))
-    return f'"{python_exe()}" -m steerplane.agent_hooks hook any --name {generic_name(name)} --url {url}'
+    return f'"{python_exe()}" {_module()} hook any --name {generic_name(name)} --url {url}'
 
 
 # ─── Hermes Agent (a Python plugin) ──────────────────────────────────────

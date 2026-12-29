@@ -3,6 +3,39 @@
 All notable changes to SteerPlane are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.6.2]
+
+Claude Code: scripts are read before they run, hooks can be installed where an agent can't remove
+them, and a chat older than SteerPlane is no longer charged to a new key.
+
+### Added
+- **Scripts are read before Claude Code runs them.** `python cleanup.py` says nothing about what the
+  file does, so the hook now reads the scripts a shell command would start (Python, shell,
+  JavaScript, PowerShell, batch, Ruby, Perl, PHP, SQL, `npm run` scripts, Makefile targets, inline
+  code, and local files those import) and asks you when one deletes files, cloud resources or
+  database content, or can't be read beforehand. The reading happens on your machine: the kind of
+  finding, the file's name and the line are sent, never the script's text. Removing build output such
+  as `dist` or `node_modules` isn't reported. It is a text check, not a sandbox: a target worked out
+  while the script runs, or a compiled program, isn't seen.
+- **`steerplane claude-code install --scope managed`** puts the hooks in the system folder only an
+  administrator can change, so an agent running as you can't remove or switch them off. Without
+  administrator rights it prints the command to finish with. The script check runs from your Python
+  folder, so install SteerPlane with an administrator's Python if that folder must be out of reach too.
+- **`python -m steerplane.claude_code uninstall`**, and `CLAUDE_CONFIG_DIR` is respected for
+  `--scope user`.
+- **More tool names are understood** by `steerplane hook --name <tool>`: Droid, Augment, Kiro,
+  OpenHands and Kimi Code, and their event field names.
+
+### Fixed
+- **Opening an old chat charged its whole history to the key.** What a chat used before SteerPlane
+  first saw it is no longer counted (Claude Code, Antigravity, Gemini CLI, Copilot CLI and others).
+- **Hooks no longer load Python files from the project folder.** A file named `json.py` or
+  `steerplane` in the project could have replaced the check. Run `install` again to get this.
+- **Hooks installed from a virtual environment on Mac and Linux** use that environment's Python.
+- **Folder names with non-English letters on Windows** are read correctly by the hooks.
+
+Run `steerplane claude-code install` again after upgrading: that is what adds the script check.
+
 ## [1.6.1]
 
 Up-to-date prices for 284 models, cost limits that hold for brand-new models and very long prompts,

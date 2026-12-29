@@ -232,6 +232,36 @@ def _seen_key(run_id: str) -> str:
     return f"cc_seen:{run_id}"
 
 
+def _charged_items(svc: GatewayService, session, event: str, payload: dict) -> list:
+    """The reported model calls to charge: not those a chat made before SteerPlane saw it.
+
+    A hook reads a chat's file from the start, so opening an old chat for the
+    first time reports every past model call at once. They happened before the
+    limits applied, so they are neither charged nor counted. A chat seen before,
+    or one that has a run, is charged in full.
+
+    Claude Code's hook splits a long history into full lists sent as PostToolUse,
+    followed by the event itself, so full lists before the first prompt are old too.
+    """
+    items = usage_items(payload)
+    if not session.explicit:  # no session id: an old chat can't be told from a new one
+        return items
+    more_to_come = f"hook_history:{session.run_id}"  # set while a long history arrives
+    first = _state_store.add_to_set(f"hook_seen:{session.run_id}", "1")
+    in_history = not _state_store.add_to_set(more_to_come, "1")
+    known = not in_history and not (first and svc.get_run(session.run_id) is None)
+    raw = payload.get("steerplane_usage")
+    prompt = event == "UserPromptSubmit"
+    old = not known and (prompt or (isinstance(raw, list) and len(raw) >= _MAX_USAGE_ITEMS))
+    if prompt or not old:
+        _state_store.delete_set(more_to_come)
+    if not old:
+        return items
+    for message_id, _model, _usage in items:  # not charged if they are reported again either
+        _state_store.add_to_set(_seen_key(session.run_id), message_id)
+    return []
+
+
 def record_usage(
     svc: GatewayService, api_key, session, items, source: str = "claude_code_usage"
 ) -> int:
@@ -493,8 +523,9 @@ def handle_event(request: Request, db: Session, payload: Any, agent: str) -> tup
     source = re.sub(r"[^a-z0-9_]", "_", agent)
     raw_session = payload.get("session_id")
     session = svc.resolve_session(api_key, raw_session if isinstance(raw_session, str) else "")
+    items = _charged_items(svc, session, event, payload)  # before the run is made
     _label_run(svc, api_key, session, agent)
-    record_usage(svc, api_key, session, usage_items(payload), source=f"{source}_usage")
+    record_usage(svc, api_key, session, items, source=f"{source}_usage")
 
     if event == "UserPromptSubmit":
         decision = session_gate(svc, api_key, session)

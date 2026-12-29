@@ -1,7 +1,7 @@
 """
 Claude Code hooks for SteerPlane.
 
-Two commands, both also available as ``python -m steerplane.claude_code``:
+Three commands, all also available as ``python -m steerplane.claude_code``:
 
 ``steerplane claude-code install``
     Adds SteerPlane's hooks to a Claude Code settings file (a backup of the file
@@ -15,9 +15,15 @@ Two commands, both also available as ``python -m steerplane.claude_code``:
     both to the server. The server prices the usage, adds it to the session's run,
     applies the key's spend and token limits and ends the run on SessionEnd.
 
+``steerplane claude-code check-script``
+    Run by Claude Code before a shell command. If the command starts a script, the
+    script is read here, on this machine (see ``script_check``). When it deletes
+    things or can't be read beforehand, the server is told what kind of finding, in
+    which file and line, and answers: ask a person, refuse, or carry on.
+
 Each model call is sent once (the server also de-duplicates by message id). Only
-token counts, model names and message ids leave the machine: never prompts,
-replies, file contents or tool output.
+token counts, model names, message ids and the findings above leave the machine:
+never prompts, replies, file contents or tool output.
 
 Settings: ``STEERPLANE_API_KEY`` (required, starts with ``sk_sp_``), and the
 server: ``STEERPLANE_HOOK_URL`` (the full hook URL), or ``STEERPLANE_API_URL`` (your
@@ -29,6 +35,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -37,7 +44,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .utils import resolve_localhost
+from . import script_check
+from .utils import hook_python, resolve_localhost
 
 DEFAULT_HOOK_URL = "https://cloud-api.steerplane.com/hooks/claude-code"
 HOOK_COMMAND = "steerplane claude-code hook"
@@ -49,11 +57,18 @@ def pinned_command() -> str:
     A plain ``steerplane`` can find an older copy first on the PATH Claude Code's
     hook shell uses. Forward slashes work in every shell Claude Code runs hooks in.
     """
-    exe = Path(sys.executable).resolve().as_posix()
-    return f'"{exe}" -m steerplane.claude_code hook'
+    exe, options = hook_python()
+    return " ".join([f'"{exe}"', *options, "-m steerplane.claude_code hook"])
 
 
-COMMAND_EVENTS = ("UserPromptSubmit", "PostToolUse", "Stop", "SubagentStop", "SessionEnd")
+COMMAND_EVENTS = (
+    "UserPromptSubmit",
+    "PostToolUse",
+    "Stop",
+    "SubagentStop",
+    "SessionEnd",
+)
+SHELL_TOOLS = ("Bash", "PowerShell", "Monitor")
 _MAX_ITEMS_PER_CALL = 500
 _MAX_READ_BYTES = 64 * 1024 * 1024
 _TIMEOUT_SEC = 8
@@ -162,6 +177,14 @@ def read_new_usage(path: Path, offset: int) -> tuple[list[dict], int]:
     return list(by_id.values()), offset + len(chunk)
 
 
+def file_end(path: Path) -> int:
+    """Where to start reading a chat that is older than SteerPlane: its end."""
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
 # ─── state per session ───────────────────────────────────────────────────
 
 
@@ -219,6 +242,13 @@ def collect_usage(event: dict) -> tuple[list[dict], dict]:
             if not isinstance(value, str) or not value:
                 continue
             path = Path(value).expanduser()
+            if field == "transcript_path" and value not in offsets:
+                # First look at this chat. If it starts with a prompt, what the chat
+                # holds already was used before SteerPlane. Saved now, so the starting
+                # point stays right even if the server can't be reached.
+                prompt = event.get("hook_event_name") == "UserPromptSubmit"
+                offsets[value] = file_end(path) if prompt else 0
+                _save_state(session_id, {**state, "offsets": dict(offsets)})
             found, offsets[value] = read_new_usage(path, int(offsets.get(value) or 0))
             items.extend(found)
     return items, {**state, "offsets": offsets}
@@ -277,7 +307,14 @@ def run_hook(stdin_text: str, fail_closed: bool = False, url: str | None = None)
     items, state = collect_usage(event)
     body = {
         key_: event[key_]
-        for key_ in ("session_id", "hook_event_name", "cwd", "reason", "agent_id", "agent_type")
+        for key_ in (
+            "session_id",
+            "hook_event_name",
+            "cwd",
+            "reason",
+            "agent_id",
+            "agent_type",
+        )  # fmt: skip
         if isinstance(event.get(key_), str)
     }
     batches = [
@@ -323,12 +360,103 @@ def safe_run_hook(stdin_text: str, fail_closed: bool = False, url: str | None = 
         return {}
 
 
+# ─── scripts ─────────────────────────────────────────────────────────────
+
+_FOUND = {
+    "deletes": "deletes files, cloud resources or data",
+    "hidden_code": "runs code that can't be read beforehand",
+    "unread": "could not be read",
+}
+
+
+def describe_findings(findings: list[script_check.Finding]) -> str:
+    """One plain sentence per file, for the person or the agent. No script text."""
+    parts: list[str] = []
+    by_file: dict[tuple[str, str], list[int]] = {}
+    for f in findings:
+        by_file.setdefault((f.file, f.kind), []).append(f.line)
+    for (file, kind), lines in list(by_file.items())[:4]:
+        shown = [str(n) for n in dict.fromkeys(lines) if n][:3]
+        where = f" (line {', '.join(shown)})" if shown and file != "the command" else ""
+        parts.append(f"{file} {_FOUND[kind]}{where}")
+    return "; ".join(parts)
+
+
+def check_script(stdin_text: str, url: str | None = None) -> dict:
+    """The answer to PreToolUse for a command that starts a script.
+
+    Nothing is sent when nothing stands out. If the server can't be reached or is
+    too old to know this check, a person is asked. Never raises.
+    """
+    try:
+        event = json.loads(stdin_text or "{}")
+        tool_input = event.get("tool_input") if isinstance(event, dict) else None
+        command = tool_input.get("command") if isinstance(tool_input, dict) else None
+        if not isinstance(command, str) or not command.strip():
+            return {}
+        report = script_check.check_command(
+            command, str(event.get("cwd") or ""), str(event.get("tool_name") or "Bash")
+        )
+        if not report.findings:
+            return {}
+        message = describe_findings(report.findings)
+    except Exception as exc:
+        print(f"SteerPlane script check error: {exc!r}", file=sys.stderr)
+        return _tool_answer("ask", "a script this command starts could not be checked")
+    decision = "ask"
+    key = os.getenv("STEERPLANE_API_KEY", "").strip()
+    if key.startswith("sk_sp_"):
+        body = {
+            name: event[name]
+            for name in (
+                "session_id",
+                "cwd",
+                "tool_name",
+                "permission_mode",
+                "agent_id",
+            )
+            if isinstance(event.get(name), str)
+        }
+        body |= {"hook_event_name": "ScriptCheck", "steerplane_script": report.payload()}
+        body["steerplane_script"]["message"] = message
+        try:
+            answer = post_event(body, key, url or hook_url())
+            if answer.get("steerplane_script_check") is True:
+                decision = answer.get("decision")
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            print(f"SteerPlane: couldn't reach the server: {exc}", file=sys.stderr)
+    return _tool_answer(decision, message) if decision in ("ask", "deny") else {}
+
+
+def _tool_answer(decision: str, message: str) -> dict:
+    end = "Check it before you allow it." if decision == "ask" else "This key doesn't allow that."
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": decision,
+            "permissionDecisionReason": f"SteerPlane read the script: {message}. {end}",
+        }
+    }
+
+
 # ─── install ─────────────────────────────────────────────────────────────
 
 
+def managed_dir() -> Path:
+    """Where Claude Code reads settings that only an administrator can change."""
+    if sys.platform == "win32":
+        return Path(os.getenv("ProgramFiles", r"C:\Program Files")) / "ClaudeCode"
+    if sys.platform == "darwin":
+        return Path("/Library/Application Support/ClaudeCode")
+    return Path("/etc/claude-code")
+
+
 def settings_path(scope: str, project_dir: str | os.PathLike = ".") -> Path:
+    if scope == "managed":
+        return managed_dir() / "managed-settings.d" / "50-steerplane.json"
     if scope == "user":
-        return Path.home() / ".claude" / "settings.json"
+        folder = os.getenv("CLAUDE_CONFIG_DIR", "").strip()
+        return (Path(folder) if folder else Path.home() / ".claude") / "settings.json"
     name = "settings.local.json" if scope == "local" else "settings.json"
     return Path(project_dir) / ".claude" / name
 
@@ -362,7 +490,18 @@ def hooks_block(url: str | None = None, command: str | None = None) -> dict:
                         "onFailure": "block",
                     }
                 ],
-            }
+            },
+            {
+                "matcher": "|".join(SHELL_TOOLS),
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": f"{re.sub(r' hook$', ' check-script', command)} --url {url}",
+                        "timeout": 20,
+                        "onFailure": "block",
+                    }
+                ],
+            },
         ]
     }
     for event in COMMAND_EVENTS:
@@ -430,7 +569,6 @@ def install(
                 raise ValueError(f"{path} doesn't hold a JSON object")
             settings = loaded
         shutil.copyfile(path, path.with_name(path.name + ".bak"))
-    path.parent.mkdir(parents=True, exist_ok=True)
     if command is None:
         # A shared project file can't name this machine's Python.
         command = HOOK_COMMAND if scope == "project" else pinned_command()
@@ -438,14 +576,54 @@ def install(
     if key is not None:
         env = merged.get("env") if isinstance(merged.get("env"), dict) else {}
         merged["env"] = {**env, "STEERPLANE_API_KEY": key}
-    path.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+    text = json.dumps(merged, indent=2) + "\n"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        if scope == "managed":
+            path.chmod(0o644)  # Claude Code runs as the user and must be able to read it
+    except PermissionError as exc:
+        if scope != "managed":
+            raise
+        raise NeedsAdmin(path, _ready_to_copy(text)) from exc
     return path
+
+
+class NeedsAdmin(PermissionError):
+    """The locked settings folder needs an administrator; ``ready`` holds the file to copy."""
+
+    def __init__(self, path: Path, ready: Path):
+        super().__init__(f"{path} can only be written by an administrator")
+        self.path, self.ready = path, ready
+
+    def command(self) -> str:
+        if sys.platform == "win32":
+            return (
+                f'New-Item -ItemType Directory -Force "{self.path.parent}" | Out-Null; '
+                f'Copy-Item "{self.ready}" "{self.path}"; Remove-Item "{self.ready}"'
+            )
+        folder, ready, path = (f"'{p}'" for p in (self.path.parent, self.ready, self.path))
+        return f"sudo mkdir -p {folder} && sudo install -m 644 {ready} {path} && rm {ready}"
+
+
+def _ready_to_copy(text: str) -> Path:
+    ready = state_dir().parent / "claude-code-locked-settings.json"
+    ready.parent.mkdir(parents=True, exist_ok=True)
+    ready.write_text(text, encoding="utf-8")
+    try:
+        ready.chmod(0o600)
+    except OSError:
+        pass
+    return ready
 
 
 def uninstall(scope: str = "local", project_dir: str | os.PathLike = ".") -> Path | None:
     path = settings_path(scope, project_dir)
     if not path.exists():
         return None
+    if scope == "managed":  # a file of our own: nothing else lives in it
+        path.unlink()
+        return path
     settings = json.loads(path.read_text(encoding="utf-8") or "{}")
     shutil.copyfile(path, path.with_name(path.name + ".bak"))
     merged = merge_hooks(settings, {})
@@ -465,20 +643,41 @@ def uninstall(scope: str = "local", project_dir: str | os.PathLike = ".") -> Pat
 # ─── python -m steerplane.claude_code ────────────────────────────────────
 
 
+def read_stdin() -> str:
+    """The event as Claude Code writes it: UTF-8, whatever this computer's own encoding is."""
+    raw = getattr(sys.stdin, "buffer", None)
+    return raw.read().decode("utf-8", "replace") if raw is not None else sys.stdin.read()
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    url = args[args.index("--url") + 1] if "--url" in args[:-1] else None
+    if args[:1] == ["check-script"]:
+        out = check_script(read_stdin(), url=url)
+        if out:
+            sys.stdout.write(json.dumps(out))
+        return 0
     if args[:1] == ["hook"]:
-        url = args[args.index("--url") + 1] if "--url" in args[:-1] else None
         fail_closed = "--fail-closed" in args
-        out = safe_run_hook(sys.stdin.read(), fail_closed=fail_closed, url=url)
+        out = safe_run_hook(read_stdin(), fail_closed=fail_closed, url=url)
         if out:
             sys.stdout.write(json.dumps(out))
         return 0  # exit code 2 would make Claude Code block; the JSON decides instead
     if args[:1] == ["install"]:
         scope = args[args.index("--scope") + 1] if "--scope" in args else "local"
-        print(f"SteerPlane hooks written to {install(scope)}")
+        try:
+            print(f"SteerPlane hooks written to {install(scope)}")
+        except NeedsAdmin as exc:
+            print(f"This folder needs an administrator. To finish, run:\n\n{exc.command()}\n")
+            return 1
         return 0
-    print("usage: python -m steerplane.claude_code hook | install [--scope local|project|user]")
+    if args[:1] == ["uninstall"]:
+        scope = args[args.index("--scope") + 1] if "--scope" in args else "local"
+        print(f"SteerPlane hooks removed from {uninstall(scope)}")
+        return 0
+    print(
+        "usage: python -m steerplane.claude_code hook | install | uninstall [--scope local|project|user|managed]"
+    )
     return 2
 
 

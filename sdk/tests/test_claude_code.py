@@ -141,6 +141,34 @@ def test_usage_is_kept_when_the_server_is_down(home, sent, monkeypatch):
     assert [u["message_id"] for u in calls[0]["steerplane_usage"]] == ["m1"]
 
 
+def test_an_old_chat_is_charged_from_the_first_prompt_steerplane_sees(home, sent):
+    t = home / "old.jsonl"
+    _write(t, _assistant("m1"), _assistant("m2"))
+    cc.run_hook(_event("UserPromptSubmit", t))
+    assert "steerplane_usage" not in sent[-1][0]
+    _write(t, _assistant("m3"))
+    cc.run_hook(_event("Stop", t))
+    assert [u["message_id"] for u in sent[-1][0]["steerplane_usage"]] == ["m3"]
+
+
+def test_a_new_chat_is_charged_in_full_even_if_the_server_was_down_at_first(
+    home, sent, monkeypatch
+):
+    t = home / "new.jsonl"
+
+    def down(body, key, url=None):
+        raise OSError("connection refused")
+
+    working = cc.post_event
+    monkeypatch.setattr(cc, "post_event", down)
+    cc.run_hook(_event("UserPromptSubmit", t))
+    _write(t, _assistant("m1"))
+    cc.run_hook(_event("Stop", t))
+    monkeypatch.setattr(cc, "post_event", working)
+    cc.run_hook(_event("UserPromptSubmit", t))
+    assert [u["message_id"] for u in sent[-1][0]["steerplane_usage"]] == ["m1"]
+
+
 def test_server_block_on_a_prompt_is_passed_to_claude_code(home, sent):
     t = home / "t.jsonl"
     _write(t, _assistant("m1"))
@@ -243,8 +271,9 @@ def test_install_merges_and_keeps_other_hooks(tmp_path):
     assert (tmp_path / ".claude" / "settings.local.json.bak").exists()
     assert mine in data["hooks"]["Stop"][0]["hooks"]
     pre = [h for e in data["hooks"]["PreToolUse"] for h in e["hooks"]]
-    assert pre[-1]["type"] == "http" and pre[-1]["onFailure"] == "block"
-    assert "$STEERPLANE_API_KEY" in pre[-1]["headers"]["Authorization"]
+    assert pre[0]["type"] == "http" and pre[0]["onFailure"] == "block"
+    assert "$STEERPLANE_API_KEY" in pre[0]["headers"]["Authorization"]
+    assert "check-script" in pre[1]["command"] and pre[1]["onFailure"] == "block"
     for event in cc.COMMAND_EVENTS:
         assert any(cc._is_ours(h) for e in data["hooks"][event] for h in e["hooks"])
     # Installing twice doesn't add a second copy; uninstall leaves the user's hook.
@@ -294,7 +323,7 @@ def test_install_pins_this_python_except_in_a_shared_project_file(tmp_path):
 
     local = json.loads(cc.install("local", tmp_path).read_text())
     command = local["hooks"]["Stop"][0]["hooks"][0]["command"]
-    assert command.startswith(f'"{Path(sys.executable).resolve().as_posix()}" -m ')
+    assert command.startswith(f'"{Path(sys.executable).as_posix()}" ')
     assert "steerplane.claude_code hook --url " in command
     shared = json.loads(cc.install("project", tmp_path).read_text())
     assert shared["hooks"]["Stop"][0]["hooks"][0]["command"].startswith(
