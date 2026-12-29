@@ -465,7 +465,9 @@ def _is_ours(hook: Any) -> bool:
     if not isinstance(hook, dict):
         return False
     text = f"{hook.get('url', '')} {hook.get('command', '')}".lower()
-    return "steerplane" in text
+    # Your own server's address may not have our name in it, but the key it sends does.
+    env = hook.get("allowedEnvVars")
+    return "steerplane" in text or (isinstance(env, list) and "STEERPLANE_API_KEY" in env)
 
 
 def hooks_block(url: str | None = None, command: str | None = None) -> dict:
@@ -562,7 +564,7 @@ def install(
     path = settings_path(scope, project_dir)
     settings: dict = {}
     if path.exists():
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8-sig")  # Notepad may add a mark at the start
         if text.strip():
             loaded = json.loads(text)  # a broken file is left alone: the error says why
             if not isinstance(loaded, dict):
@@ -624,7 +626,7 @@ def uninstall(scope: str = "local", project_dir: str | os.PathLike = ".") -> Pat
     if scope == "managed":  # a file of our own: nothing else lives in it
         path.unlink()
         return path
-    settings = json.loads(path.read_text(encoding="utf-8") or "{}")
+    settings = json.loads(path.read_text(encoding="utf-8-sig").strip() or "{}")
     shutil.copyfile(path, path.with_name(path.name + ".bak"))
     merged = merge_hooks(settings, {})
     if not merged.get("hooks"):

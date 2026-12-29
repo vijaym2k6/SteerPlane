@@ -373,3 +373,26 @@ def test_hook_posts_to_the_pinned_url(home, monkeypatch):
     monkeypatch.setattr(cc, "post_event", lambda body, key, url=None: urls.append(url) or {})
     cc.run_hook(_event("Stop", t), url="http://self.host/hooks/claude-code")
     assert urls == ["http://self.host/hooks/claude-code"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://localhost:8000/hooks/claude-code", "https://guard.acme.com/hooks/claude-code", None],
+)
+def test_hooks_for_any_server_are_replaced_and_removed(tmp_path, url):
+    """Before 1.6.3 a server without our name in its address got a second hook on
+    every install, and uninstall left it there, blocking every tool call."""
+    path = tmp_path / ".claude" / "settings.local.json"
+    path.parent.mkdir()
+    own = {
+        "hooks": {"PreToolUse": [{"hooks": [{"type": "http", "url": "https://x.example/hook"}]}]}
+    }
+    path.write_text(json.dumps(own), encoding="utf-8-sig")
+    cc.install("local", tmp_path, url)
+    first = path.read_text()
+    cc.install("local", tmp_path, url)
+    assert path.read_text() == first
+    cc.install("local", tmp_path, "https://another.example/hooks/claude-code")
+    assert path.read_text().count('"http"') == 2  # theirs and one of ours
+    cc.uninstall("local", tmp_path)
+    assert json.loads(path.read_text()) == own
