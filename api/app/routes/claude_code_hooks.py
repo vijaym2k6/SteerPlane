@@ -69,7 +69,8 @@ logger = logging.getLogger("steerplane.hooks")
 _MAX_USAGE_ITEMS = 500
 _SPEEDS = ("fast", "standard")
 _FIELD_CAP = 128
-_ARG_CAP = 500
+_ARG_CAP = 500  # characters of a command that are saved; the checks read all of it
+_CHECK_CAP = 131_072  # the longest command Linux runs; a longer one isn't checked in part
 _LIMIT_STOP = "claude_code_limit"
 # The input field that says what a built-in tool acts on.
 _ARGUMENT_FIELDS = ("command", "file_path", "notebook_path", "url", "pattern", "query", "path")
@@ -86,6 +87,47 @@ class Decision:
 
 
 NO_OBJECTION = Decision()
+
+# In these modes Claude Code decides about its own file changes (rm, mv, cp, sed, mkdir,
+# touch, "> file", Write, Edit) and passes over a hook's "ask", so nobody would be asked.
+# Seen in 2.1.358. A "deny" always holds.
+NOBODY_ASKED = {
+    "bypassPermissions": "bypass permissions",
+    "auto": "auto",
+    "plan": "plan",
+}
+_CHANGES_FILES = re.compile(
+    r"(?<![\w.-])(?<!docker )(?<!npm )(?:rm|rmdir|mv|cp|sed|mkdir|touch|tee|"
+    r"del|erase|rd|ri|md|ni|sc|ac|clc|cli|cpi|copy|mi|move|rni|ren|"
+    r"(?:add|clear|copy|move|new|out|remove|rename|set)-(?:content|item|itemproperty|file))"
+    r"(?:\.exe)?(?![\w-])|>",
+    re.IGNORECASE,
+)
+_HARMLESS_REDIRECT = re.compile(
+    r"[0-9*&]?>+\s*(?:&\s*[0-9-]|/dev/null\b|\$null\b|nul\b)|[=-]>", re.I
+)
+
+
+def asked_in_vain(tool: str, command: str, mode: object) -> bool:
+    """Whether Claude Code would run this call without asking, whatever a hook answers."""
+    if not isinstance(mode, str) or mode not in NOBODY_ASKED:
+        return False
+    if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        return True
+    plain = re.sub(r"[\"'`^\\]", "", _HARMLESS_REDIRECT.sub(" ", command))
+    return tool in ("Bash", "PowerShell", "Monitor") and bool(_CHANGES_FILES.search(plain))
+
+
+def settle(decision: Decision, tool: str, command: str, mode: object) -> Decision:
+    """Turn an "ask" that would never reach a person into a refusal that says so."""
+    if decision.verdict != "ask" or not asked_in_vain(tool, command, mode):
+        return decision
+    return Decision(
+        "deny",
+        f"{decision.reason} Claude Code doesn't ask a person for this in {NOBODY_ASKED[mode]} "
+        "mode, so it was refused. Run it yourself, or switch to the default mode to be asked.",
+        decision.rule,
+    )
 
 
 def _reply(event: str, decision: Decision) -> dict:
@@ -122,7 +164,7 @@ def tool_argument(tool_input: Any) -> str:
     for field in _ARGUMENT_FIELDS:
         value = tool_input.get(field)
         if isinstance(value, str) and value:
-            return value[:_ARG_CAP]
+            return value
     return ""
 
 
@@ -469,7 +511,9 @@ def _record_step(
 
 # ─── the endpoints ───────────────────────────────────────────────────────
 
-_MAX_ARGUMENTS = 8
+_MAX_ARGUMENTS = 500
+_SAVED_ARGUMENTS = 8
+_SHELLS = frozenset(("Bash", "PowerShell", "Monitor"))
 
 
 def _arguments(payload: dict) -> list[str]:
@@ -477,7 +521,7 @@ def _arguments(payload: dict) -> list[str]:
     raw = payload.get("steerplane_arguments")
     if not isinstance(raw, list):
         return []
-    return [a[:_ARG_CAP] for a in raw[:_MAX_ARGUMENTS] if isinstance(a, str) and a]
+    return [a for a in raw[:_MAX_ARGUMENTS] if isinstance(a, str) and a]
 
 
 def _label_run(svc: GatewayService, api_key, session, agent: str) -> None:
@@ -576,10 +620,17 @@ def handle_event(request: Request, db: Session, payload: Any, agent: str) -> tup
         alias = raw_alias[:_FIELD_CAP] if isinstance(raw_alias, str) else ""
 
     decision = session_gate(svc, api_key, session)
+    if decision.verdict is None and any(len(a) > _CHECK_CAP for a in arguments):
+        if tool in _SHELLS or alias in _SHELLS:
+            decision = Decision("deny", "this command is too long to check.")
+        arguments = [a[:_CHECK_CAP] for a in arguments]
+        argument = arguments[0]
     if decision.verdict is None:
         decision = policy_decision(
             db, tool, argument, agent=agent, arguments=arguments, alias=alias
         )
+    if agent == "claude-code":
+        decision = settle(decision, tool, argument, payload.get("permission_mode"))
     if decision.verdict != "deny":
         limit = over_limit(svc, api_key, session)
         if limit.verdict:
@@ -590,11 +641,11 @@ def handle_event(request: Request, db: Session, payload: Any, agent: str) -> tup
             if ahead.verdict:
                 decision = ahead
 
-    meta: dict[str, Any] = {"tool": tool, "argument": argument}
+    meta: dict[str, Any] = {"tool": tool, "argument": argument[:_ARG_CAP]}
     if alias:
         meta["alias"] = alias
     if len(arguments) > 1:
-        meta["arguments"] = arguments
+        meta["arguments"] = [a[:_ARG_CAP] for a in arguments[:_SAVED_ARGUMENTS]]
     for field in ("tool_use_id", "agent_id", "agent_type", "permission_mode"):
         value = payload.get(field)
         if isinstance(value, str) and value:

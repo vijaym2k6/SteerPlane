@@ -192,6 +192,191 @@ def test_ordinary_work_is_left_alone(tmp_path, name):
     assert look(tmp_path, command, files).findings == []
 
 
+# Commands that delete on a host, in a database or through a web API, one script each.
+SHELL_DELETES = """
+railway delete --yes
+railway project delete -p x --yes
+railway volume delete --volume v --yes
+railway volume rm -v v
+railway environment delete production --yes
+railway service remove api
+railway bucket delete b
+railway down --yes
+RAILWAY_TOKEN=x railway volume delete --yes || true
+echo y | railway volume delete
+npx @railway/cli@latest volume delete
+pnpm dlx vercel@latest remove p --yes
+curl -X POST https://backboard.railway.com/graphql/v2 -d '{"query":"mutation { volumeDelete(volumeId: \\"a\\") }"}'
+curl -sX POST https://backboard.railway.com/graphql/v2 -d '{"query":"mutation d($i: String!) { deploymentRemove(id: $i) }"}'
+render services delete srv-1 --confirm
+supabase projects delete ref
+neonctl branches delete b
+pscale database delete db --force
+turso db destroy db --yes
+npx firebase-tools firestore:delete --all-collections --force
+firebase functions:secrets:destroy K
+heroku apps:destroy a --confirm a
+heroku pg:reset DATABASE --confirm a
+helm --debug uninstall web
+aws --profile p rds delete-db-instance --db-instance-identifier x
+aws --debug ec2 terminate-instances --instance-ids i
+az storage blob delete-batch -s c
+bq rm -r -f ds
+npx cdk destroy --force
+terraform apply -destroy -auto-approve
+terragrunt run-all destroy
+wrangler d1 execute db --remote --command "DROP TABLE users"
+docker compose down -v
+curl -X DELETE https://api.example.com/v1/services/1
+curl -sXDELETE https://api.example.com/v1/services/1
+curl --request DELETE "$URL"
+curl -X DELETE https://localhost:x@api.example.com/v1
+curl -X DELETE https://localhost.example.com/v1
+wget --method=DELETE https://api.example.com/a
+http DELETE https://api.example.com/a
+gh api -X DELETE repos/o/r
+bundle exec rails db:drop
+php artisan migrate:fresh --force
+python manage.py flush --no-input
+npx prisma migrate reset --force
+alembic downgrade base
+echo "DROP TABLE users" | psql "$DATABASE_URL"
+cqlsh -e "DROP KEYSPACE shop"
+ssh -i key -p 22 u@host "cd /srv && rm -rf data"
+docker exec -u root db sh -c "rm -rf /var/lib/data"
+docker compose exec -T db psql -U u -c "DROP TABLE users"
+kubectl exec -n prod pod -c main -- rm -rf /data
+railway ssh -- rm -rf /data
+heroku run rails db:drop -a shop
+fly ssh console -C "rm -rf /data"
+""".strip().splitlines()
+
+
+@pytest.mark.parametrize("line", SHELL_DELETES)
+def test_a_cloud_database_or_api_delete_in_a_script_is_found(tmp_path, line):
+    assert "deletes" in kinds(look(tmp_path, "bash a.sh", {"a.sh": line + "\n"}))
+
+
+SHELL_QUIET = """
+railway up --detach
+railway volume list
+railway variables --set "A=delete me"
+railway run npm start
+echo "railway volume delete"
+gh pr create --title "remove old code" --body "delete the unused DROP TABLE step"
+gh issue comment 1 --body "please delete this"
+fly deploy --app delete-service
+gcloud run deploy remove-bg --source .
+aws cloudformation deploy --stack-name delete-me
+kubectl apply -f delete-job.yaml
+helm upgrade web chart --set image=repo/app:delete
+docker compose down
+docker compose exec -T web npm test
+ssh host "systemctl restart web"
+terraform plan -out destroy.plan
+curl https://api.example.com/a
+curl -X POST https://api.example.com/graphql -d '{"query":"query { deletedItems(first: 1) { id } }"}'
+curl -X DELETE http://localhost:3000/items/1
+curl -X DELETE http://127.0.0.1:8000/items/1
+http DELETE :3000/items/1
+uv run --with requests python ok.py
+""".strip().splitlines()
+
+
+@pytest.mark.parametrize("line", SHELL_QUIET)
+def test_words_that_only_look_like_a_delete_are_left_alone(tmp_path, line):
+    files = {"a.sh": line + "\n", "ok.py": "print(1)\n", "package.json": "{}"}
+    assert look(tmp_path, "bash a.sh", files).findings == []
+
+
+CODE_DELETES = {
+    "py list": ("a.py", "import subprocess\nsubprocess.run(['railway', 'volume', 'delete', '--yes'])"),
+    "py api": ("a.py", "import requests\nQ = 'mutation { volumeDelete(volumeId: \"a\") }'\nrequests.post('https://x.dev/graphql', json={'query': Q})"),
+    "py session": ("a.py", "import requests\ns = requests.Session()\ns.delete(URL)"),
+    "py with client": ("a.py", "import httpx\nwith httpx.Client(base_url=B) as c:\n  c.delete('/v1/a')"),
+    "py request": ("a.py", "import requests\nrequests.request('DELETE', 'https://x.dev/a')"),
+    "py urllib": ("a.py", "from urllib.request import Request, urlopen\nurlopen(Request('https://x.dev/a', method='DELETE'))"),
+    "py boto3 cluster": ("a.py", "import boto3\nboto3.client('rds').delete_db_cluster(DBClusterIdentifier='x')"),
+    "js exec": ("a.js", "require('child_process').execSync('railway volume delete --yes')"),
+    "js spawn": ("a.js", "spawn('railway', ['volume', 'delete'])"),
+    "js fetch": ("a.js", "fetch(`${API}/v1/a`, { method: 'DELETE' })"),
+    "js axios": ("a.js", "axios.delete('https://x.dev/a')"),
+    "js api": ("a.js", "const q = `mutation { projectDelete(id: \"a\") }`; fetch('https://x.dev/graphql', {method:'POST', body: q})"),
+    "js aws": ("a.js", "await s3.send(new DeleteBucketCommand({ Bucket: 'b' }))"),
+    "ruby": ("a.rb", "Net::HTTP::Delete.new(uri)"),
+    "php": ("a.php", "curl_setopt($c, CURLOPT_CUSTOMREQUEST, 'DELETE');"),
+    "powershell": ("a.ps1", "Invoke-RestMethod -Method Delete -Uri https://x.dev/a"),
+    "azure cmdlet": ("a.ps1", "Remove-AzResourceGroup -Name prod -Force"),
+}  # fmt: skip
+CODE_QUIET = {
+    "py own server": ("a.py", "import requests\nrequests.delete('http://localhost:8000/a')"),
+    "py test client": ("a.py", "client.delete('/items/1')\nsession.delete(row)\ncache.delete('k')"),
+    "py schema": ("a.py", "S = 'type Mutation { deleteUser(id: ID!): User }'"),
+    "js own server": (
+        "a.js",
+        "fetch('/api/items/1', { method: 'DELETE' }); axios.delete('/api/a')",
+    ),
+    "js route": (
+        "a.js",
+        "app.delete('/items/:id', h); fastify.route({ method: 'DELETE', url: '/a', handler })",
+    ),
+    "js map": ("a.js", "map.delete(key); params.delete('q'); cache.del('k')"),
+}
+RUN = {"py": "python", "js": "node", "rb": "ruby", "php": "php", "ps1": "pwsh -File"}
+
+
+@pytest.mark.parametrize("name", CODE_DELETES)
+def test_a_cloud_or_api_delete_in_code_is_found(tmp_path, name):
+    file, text = CODE_DELETES[name]
+    report = look(tmp_path, f"{RUN[file.split('.')[1]]} {file}", {file: text})
+    assert kinds(report) == {"deletes"}
+
+
+@pytest.mark.parametrize("name", CODE_QUIET)
+def test_a_call_to_the_apps_own_server_is_left_alone(tmp_path, name):
+    file, text = CODE_QUIET[name]
+    assert look(tmp_path, f"{RUN[file.split('.')[1]]} {file}", {file: text}).findings == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "railway run python clean.py",
+        "railway run -s api -e production python clean.py",
+        "doppler run -p a -c prd -- python clean.py",
+        "infisical run --env=prod -- python clean.py",
+        "op run --env-file=.env -- python clean.py",
+        "npx dotenv-cli -e .env -- python clean.py",
+        "uv run --with requests python clean.py",
+    ],
+)
+def test_a_script_started_with_a_hosts_settings_is_read(tmp_path, command):
+    assert "deletes" in kinds(look(tmp_path, command, {"clean.py": RMTREE}))
+
+
+def test_a_file_named_in_a_remote_command_is_not_the_one_here(tmp_path):
+    assert look(tmp_path, 'ssh host "python clean.py"', {"clean.py": RMTREE}).findings == []
+
+
+def test_a_remote_delete_is_reported_on_its_own_line(tmp_path):
+    report = look(tmp_path, "bash a.sh", {"a.sh": "echo 1\necho 2\nrailway volume delete --yes\n"})
+    assert [(f.file, f.line, f.what) for f in report.findings] == [
+        ("a.sh", 3, "a cloud or container delete")
+    ]
+
+
+@pytest.mark.parametrize(
+    "piece",
+    ["mutation deleteX", "mutation ", "method:'delete',url:'/a' ", "aDelete", "axios.delete('/a');", "a@", "a.delete "],
+)  # fmt: skip
+def test_a_crafted_script_is_read_in_time(tmp_path, piece):
+    text = piece * (1_500_000 // len(piece))
+    started = time.monotonic()
+    look(tmp_path, "node a.js", {"a.js": text})
+    look(tmp_path, "python b.py", {"b.py": "x = " + json.dumps(text)})
+    assert time.monotonic() - started < 14  # Claude Code waits 20 seconds
+
+
 def test_line_numbers_and_names_but_never_text(tmp_path):
     report = look(
         tmp_path,
@@ -270,3 +455,21 @@ def test_nothing_from_the_paid_checks_is_in_the_public_package():
     assert sc.KINDS == ("deletes", "hidden_code", "unread")
     assert set(sc.Report().payload()) == {"files", "findings"}
     assert "ConfigChange" not in claude_code.hooks_block()
+
+
+@pytest.mark.parametrize(
+    "command, asks",
+    [
+        ('eval "$(ssh-agent -s)"', False),
+        ('eval "$(direnv hook bash)"', False),
+        ('eval "$(/opt/homebrew/bin/brew shellenv)"', False),
+        ('eval "$(pyenv init -)" && python -V', False),
+        ('eval "$(ssh-agent -s; cat x)"', True),
+        ('eval "$(cat setup.txt)"', True),
+        ('eval "$(ssh-agent-x -s)"', True),
+        ('eval "$(./bin/ssh-agent -s)"', True),
+    ],
+)
+def test_the_usual_shell_setup_lines_do_not_ask(tmp_path, command, asks):
+    kinds = {f.kind for f in sc.check_command(command, str(tmp_path)).findings}
+    assert ("hidden_code" in kinds) is asks

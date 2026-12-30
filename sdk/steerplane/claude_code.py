@@ -382,18 +382,51 @@ def describe_findings(findings: list[script_check.Finding]) -> str:
     return "; ".join(parts)
 
 
+# In these modes Claude Code decides about its own file changes (rm, mv, cp, sed, mkdir,
+# touch, "> file", Write, Edit) and passes over a hook's "ask", so nobody would be asked.
+# Seen in 2.1.358. A "deny" always holds.
+NOBODY_ASKED = {
+    "bypassPermissions": "bypass permissions",
+    "auto": "auto",
+    "plan": "plan",
+}
+_CHANGES_FILES = re.compile(
+    r"(?<![\w.-])(?<!docker )(?<!npm )(?:rm|rmdir|mv|cp|sed|mkdir|touch|tee|"
+    r"del|erase|rd|ri|md|ni|sc|ac|clc|cli|cpi|copy|mi|move|rni|ren|"
+    r"(?:add|clear|copy|move|new|out|remove|rename|set)-(?:content|item|itemproperty|file))"
+    r"(?:\.exe)?(?![\w-])|>",
+    re.IGNORECASE,
+)
+_HARMLESS_REDIRECT = re.compile(
+    r"[0-9*&]?>+\s*(?:&\s*[0-9-]|/dev/null\b|\$null\b|nul\b)|[=-]>", re.I
+)
+
+
+def asked_in_vain(tool: str, command: str, mode: object) -> bool:
+    """Whether Claude Code would run this call without asking, whatever a hook answers."""
+    if not isinstance(mode, str) or mode not in NOBODY_ASKED:
+        return False
+    if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        return True
+    plain = re.sub(r"[\"'`^\\]", "", _HARMLESS_REDIRECT.sub(" ", command))
+    return tool in ("Bash", "PowerShell", "Monitor") and bool(_CHANGES_FILES.search(plain))
+
+
 def check_script(stdin_text: str, url: str | None = None) -> dict:
     """The answer to PreToolUse for a command that starts a script.
 
     Nothing is sent when nothing stands out. If the server can't be reached or is
     too old to know this check, a person is asked. Never raises.
     """
+    mode, in_vain = None, False
     try:
         event = json.loads(stdin_text or "{}")
         tool_input = event.get("tool_input") if isinstance(event, dict) else None
         command = tool_input.get("command") if isinstance(tool_input, dict) else None
         if not isinstance(command, str) or not command.strip():
             return {}
+        mode = event.get("permission_mode")
+        in_vain = asked_in_vain(str(event.get("tool_name") or "Bash"), command, mode)
         report = script_check.check_command(
             command, str(event.get("cwd") or ""), str(event.get("tool_name") or "Bash")
         )
@@ -402,7 +435,7 @@ def check_script(stdin_text: str, url: str | None = None) -> dict:
         message = describe_findings(report.findings)
     except Exception as exc:
         print(f"SteerPlane script check error: {exc!r}", file=sys.stderr)
-        return _tool_answer("ask", "a script this command starts could not be checked")
+        return _asking("a script this command starts could not be checked", mode, in_vain)
     decision = "ask"
     key = os.getenv("STEERPLANE_API_KEY", "").strip()
     if key.startswith("sk_sp_"):
@@ -418,18 +451,36 @@ def check_script(stdin_text: str, url: str | None = None) -> dict:
             if isinstance(event.get(name), str)
         }
         body |= {"hook_event_name": "ScriptCheck", "steerplane_script": report.payload()}
-        body["steerplane_script"]["message"] = message
+        body["steerplane_script"] |= {"message": message, "changes_files": in_vain}
         try:
             answer = post_event(body, key, url or hook_url())
             if answer.get("steerplane_script_check") is True:
                 decision = answer.get("decision")
+                if decision == "deny" and in_vain and answer.get("needs_person") is True:
+                    decision = "ask"
         except (urllib.error.URLError, OSError, ValueError) as exc:
             print(f"SteerPlane: couldn't reach the server: {exc}", file=sys.stderr)
-    return _tool_answer(decision, message) if decision in ("ask", "deny") else {}
+    if decision == "ask":
+        return _asking(message, mode, in_vain)
+    return _tool_answer("deny", message) if decision == "deny" else {}
 
 
-def _tool_answer(decision: str, message: str) -> dict:
-    end = "Check it before you allow it." if decision == "ask" else "This key doesn't allow that."
+def _asking(message: str, mode: object, in_vain: bool) -> dict:
+    """Ask a person, or refuse where Claude Code would not put the question to anyone."""
+    if not in_vain:
+        return _tool_answer("ask", message)
+    end = (
+        f"A person has to approve it, and Claude Code doesn't ask for this in {NOBODY_ASKED[mode]} "
+        "mode. Run it yourself, or switch to the default mode to be asked."
+    )
+    return _tool_answer("deny", message, end)
+
+
+def _tool_answer(decision: str, message: str, end: str = "") -> dict:
+    if not end:
+        end = (
+            "Check it before you allow it." if decision == "ask" else "This key doesn't allow that."
+        )
     return {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",

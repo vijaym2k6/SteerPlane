@@ -561,7 +561,7 @@ steerplane claude-code install                       # this project, just you (.
 Leave out `STEERPLANE_API_URL` to use SteerPlane Cloud. `install` writes the server's address into the hooks, so they keep using it whatever environment Claude Code starts in. `STEERPLANE_API_KEY` must be set wherever Claude Code runs; add `--save-key` to store it in the settings file instead (refused for `--scope project`, which goes into git). Restart Claude Code afterwards.
 
 What happens then:
-- **Each tool call is checked before it runs**, and refused if SteerPlane can't be reached. Active policies whose name starts with `claude-code` apply: deny, allow and approval patterns match the tool name or `Tool(argument)`, for example `Bash(*rm -rf*)`, `Write(*.env)` or `Bash(git push*)`. An approval pattern makes Claude Code ask you. Other policies don't apply to Claude Code, and `claude-code` policies aren't sent to SDK runs.
+- **Each tool call is checked before it runs**, and refused if SteerPlane can't be reached. Active policies whose name starts with `claude-code` apply: deny, allow and approval patterns match the tool name or `Tool(argument)`, for example `Bash(*rm -rf*)`, `Write(*.env)` or `Bash(git push*)`. An approval pattern makes Claude Code ask you; in bypass permissions, auto and plan mode Claude Code asks nobody about file changes, so those are refused there. Other policies don't apply to Claude Code, and `claude-code` policies aren't sent to SDK runs.
 - **Scripts are read first.** When a command starts a script (`python cleanup.py`, `npm run wipe`, inline code), the hook reads it on your machine and Claude Code asks you if it deletes files, cloud resources or database content, or can't be read beforehand. Only the kind of finding, the file name and the line are sent, never the script's text. It is a text check, not a sandbox: a compiled program, or a target worked out while the script runs, isn't seen.
 - **Tokens and cost are counted.** After each step the hook reads the new token usage from the session transcript and sends it once per model call. Only message ids, model names and token counts are sent, never prompts, replies, file contents or tool output. The server prices it.
 - **Limits hold.** Once the session passes the key's cost limit, the key passes its monthly budget, or the run passes `STEERPLANE_MAX_TOKENS_PER_RUN` (server setting, 0 = no token limit), the next prompt and tool call are refused. Raise the limit and the same session carries on.
@@ -861,7 +861,7 @@ MIT — see [LICENSE](LICENSE) for details.
 
 <p align="center">
   <img src="assets/logo.jpg" alt="SteerPlane" width="48" /><br>
-  <b>SteerPlane v1.6.3</b><br>
+  <b>SteerPlane v1.6.4</b><br>
   <a href="https://www.steerplane.com">steerplane.com</a> · <a href="PATENTS.md">Patent Published, pending</a><br>
   <em>"Ship agents. Not incidents."</em>
 </p>

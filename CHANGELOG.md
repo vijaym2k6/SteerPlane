@@ -3,6 +3,42 @@
 All notable changes to SteerPlane are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.6.4]
+
+The script check knows many more ways to delete something, a rule that needs your OK holds in every
+Claude Code mode, and rules read long commands to the end. The first came from a user who tried a
+Railway delete: it was missed, while the same thing in Terraform was found.
+
+### Added
+- **Hosting and data command lines:** Railway, Render, Supabase, Neon, PlanetScale, Turso, Firebase,
+  CDK, SST, Serverless, Terragrunt, Nomad, Vault, `bq`, `mc`, `s5cmd` and others, also when started with `npx`.
+- **Deletes sent to a web API:** `curl -X DELETE`, `fetch` and `axios` with DELETE, `requests` and
+  `httpx` clients, PowerShell, Ruby and PHP, and GraphQL mutations that delete, such as Railway's
+  `volumeDelete`. Calls to your own machine (`localhost`) are left alone.
+- **Database resets by frameworks:** Rails, Laravel, Django, Prisma, Sequelize, TypeORM, Alembic, Flyway and others.
+- **Wrapped commands are followed:** `railway run`, `doppler run`, `infisical run`, `op run`, `ssh`,
+  `docker exec`, `kubectl exec`, `heroku run`.
+
+### Fixed
+- **"Ask me first" was skipped for file changes in some Claude Code modes.** In bypass permissions,
+  auto and plan mode, Claude Code (seen in 2.1.358) decides about `rm`, `mv`, `cp`, `sed`, `mkdir`,
+  `touch`, `> file`, Write and Edit itself and passes over a hook's question. Such a call is now
+  refused, with the reason. Other commands still ask, and rules that deny always held.
+- **The end of a long command is checked.** For Codex, Cursor, Antigravity, Gemini CLI, Copilot CLI,
+  OpenCode, OpenClaw and Hermes, and for Claude Code on your own server, rules only saw the first 500
+  characters of a command and the first 8 files of a patch. Now they see all of it; still only the
+  first 500 characters are saved. A command longer than 131,072 characters is refused.
+- **Words that only look like a delete no longer ask:** `gh pr create --title "remove old code"` or
+  `fly deploy --app delete-service`. Nor do the usual shell setup lines, such as
+  `eval "$(ssh-agent -s)"`.
+
+The script check is still a text check: a target worked out while the script runs, a request body kept in another
+file, or a tool it doesn't know isn't seen. A delete typed straight into the command is decided by
+your key's own rules, as before.
+
+If you run your own server, update it too: the rules for coding agents are checked there. Then run
+`steerplane install` again if you use OpenCode, OpenClaw or Hermes, whose plugin files changed.
+
 ## [1.6.3]
 
 ### Fixed
