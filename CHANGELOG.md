@@ -3,6 +3,36 @@
 All notable changes to SteerPlane are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.6.5]
+
+The script check got three findings from a tester who tried 1.6.4: removing a container wasn't a
+delete, a missing script passed without a word, and a service named "delete" asked for nothing.
+Looking into the second one showed a bigger gap: a script in a folder the check couldn't work out
+was looked for in the wrong place, not found, and allowed.
+
+### Added
+- **Containers:** `docker rm`, `docker container rm` and `prune`, `docker compose rm`, `docker-compose rm`,
+  swarm services, stacks, secrets and configs, and the same in Podman (pods too) and nerdctl, inside a
+  script. Not reported, because they can be made or fetched again: images, networks, the build cache,
+  `docker run --rm`, and `docker compose down` without `-v`.
+- **The question says why** a script could not be read: it isn't there, its folder or name is worked out
+  later, it is too large, or it isn't plain text.
+- **PowerShell:** `$PSScriptRoot`, `Join-Path`, `%~dp0`, variables, `Start-Process python -ArgumentList ...`,
+  and a script started inside an assignment (`$out=python clean.py`).
+
+### Fixed
+- **A script that isn't there to read asks first.** A command that tests for the file itself
+  (`[ -f setup.sh ] && bash setup.sh`) doesn't ask.
+- **A script in a folder that isn't known beforehand asks first:** `cd "$DIR" && python clean.py`,
+  `cd "$DIR" && npm run wipe`, `make -C "$DIR" wipe`. Folders that can be worked out are followed:
+  `cd -`, `pushd` and `popd`, `( cd sub && ... )`, functions, `$(git rev-parse --show-toplevel)`,
+  `$(cd "$(dirname "$0")/.." && pwd)`, `subprocess.run(..., cwd="sub")`.
+- **Names that look like a delete:** `railway logs --service delete`, `vercel logs delete` and
+  `kubectl get pods -n delete` no longer ask. `railway service delete` still does.
+- `python scripts/*.py`, `PY="python -u"; $PY clean.py`, `bash +x clean.sh` and `python app.pyz` are read,
+  or asked about when they can't be.
+- `node --check`, `bash -n` and `php -l` run nothing, so they no longer ask.
+
 ## [1.6.4]
 
 The script check knows many more ways to delete something, a rule that needs your OK holds in every

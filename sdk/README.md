@@ -148,6 +148,15 @@ tamper-proof record of every decision. [See plans](https://www.steerplane.com/pl
   [security policy](https://github.com/vijaym2k6/SteerPlane/blob/main/SECURITY.md).
 - Maintained by Vijay M (Founder) and Sriraksha (Co-Founder).
 
+## What's new in 1.6.5
+
+- **Removing a container is a delete too:** `docker rm`, `docker container prune`, `docker compose rm`, and the same in
+  Podman and nerdctl. Images, networks and `docker compose down` without `-v` still pass.
+- **A script that isn't there to read asks first**, and so does one in a folder that is only worked out while the command runs
+  (`cd "$DIR" && python clean.py`). Before, both went through without a word. The question says why.
+- **A service that is called "delete" no longer asks:** `railway logs --service delete`, `kubectl get pods -n delete`.
+- **The right folder is followed** through `cd`, `pushd`, `( ... )`, functions, `$PSScriptRoot`, `Join-Path` and `Start-Process`.
+
 ## What's new in 1.6.4
 
 - **The script check finds many more deletes:** Railway, Render, Supabase, Neon, PlanetScale, Firebase and others,

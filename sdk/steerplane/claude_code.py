@@ -373,12 +373,16 @@ def describe_findings(findings: list[script_check.Finding]) -> str:
     """One plain sentence per file, for the person or the agent. No script text."""
     parts: list[str] = []
     by_file: dict[tuple[str, str], list[int]] = {}
+    why: dict[str, str] = {}
     for f in findings:
         by_file.setdefault((f.file, f.kind), []).append(f.line)
+        if f.kind == "unread" and f.what != _FOUND["unread"]:
+            why.setdefault(f.file, f" ({f.what})")
     for (file, kind), lines in list(by_file.items())[:4]:
         shown = [str(n) for n in dict.fromkeys(lines) if n][:3]
         where = f" (line {', '.join(shown)})" if shown and file != "the command" else ""
-        parts.append(f"{file} {_FOUND[kind]}{where}")
+        reason = why.get(file, "") if kind == "unread" else ""
+        parts.append(f"{file} {_FOUND[kind]}{reason or where}")
     return "; ".join(parts)
 
 

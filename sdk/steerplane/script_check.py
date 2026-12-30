@@ -21,10 +21,13 @@ by its plain name (``dist``, ``node_modules``, ``__pycache__``) is not reported.
 from __future__ import annotations
 
 import ast
+import fnmatch
+import itertools
 import json
 import os
 import re
 import shlex
+import tempfile
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -60,6 +63,13 @@ _SHELLS = frozenset(("bash", "sh", "zsh", "dash", "ksh", "ash", "fish"))
 _JS = frozenset(("node", "nodejs", "bun", "deno", "tsx", "ts-node", "ts-node-esm"))
 _PWSH = frozenset(("pwsh", "powershell"))
 _PACKAGE_RUNNERS = frozenset(("npm", "pnpm", "yarn", "bun"))
+# What pnpm, yarn and bun do themselves; any other word is a script in package.json.
+_PACKAGE_COMMANDS = frozenset(
+    "install i add remove rm un uninstall ci init create up update upgrade outdated audit why list ls "
+    "info view login logout whoami config cache set get link unlink pack publish version import dedupe "
+    "patch store env fetch prune rebuild root bin help licenses self-update workspaces workspace plugin "
+    "node global policies test-ct pm approve-builds deploy".split()
+)
 _FETCHERS = frozenset(("curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod"))
 _WRAPPERS = frozenset(
     "sudo doas env time nohup nice ionice command exec builtin winpty caffeinate setsid stdbuf "
@@ -77,8 +87,13 @@ _PACKAGES = {
 _VALUE_OPTIONS = {
     "python": frozenset(("-W", "-X", "--check-hash-based-pycs")),
     "js": frozenset(
-        ("-r", "--require", "--import", "--loader", "--env-file", "-C", "--conditions")
+        "-r --require --import --loader --experimental-loader --env-file -C --conditions "
+        "--test-reporter --test-reporter-destination --test-name-pattern --input-type "
+        "--watch-path --tsconfig --title -P --project".split()
     ),
+    "php": frozenset(("-d", "-c", "-S", "-t")),
+    "ruby": frozenset(("-I", "-r", "-C")),
+    "perl": frozenset(("-I", "-M")),
     "shell": frozenset(("-o", "-O", "--rcfile", "--init-file")),
     "timeout": frozenset(("-s", "--signal", "-k", "--kill-after")),
     "sudo": frozenset(("-u", "--user", "-g", "--group")),
@@ -106,6 +121,30 @@ _VALUE_OPTIONS = {
     "dotenvx": frozenset(("-f", "--env-file", "-e", "--env")),
     "dotenv": frozenset(("-e", "-f", "-v")),
 }
+_JS_ENDINGS = (".js", ".mjs", ".cjs", ".ts", ".tsx")
+# Words after these programs that aren't a file to run.
+_JS_COMMANDS = {
+    "deno": frozenset("task fmt lint check install add cache info types upgrade compile doc "
+                      "test bench repl init publish jupyter lsp outdated remove uninstall clean".split()),
+    "bun": frozenset("build init create x pm link unlink update upgrade outdated publish remove "
+                     "repl exec patch".split()),
+}  # fmt: skip
+_START = frozenset("-nonewwindow -wait -passthru -windowstyle -verb -workingdirectory".split())
+_ONLY_CHECKS = {
+    "node": ("--check", "-c"), "bash": ("-n",), "sh": ("-n",), "zsh": ("-n",), "php": ("-l",),
+}  # fmt: skip
+_MOVES = frozenset("cd pushd popd chdir set-location sl push-location pop-location".split())
+_ENVIRONMENT = (
+    "HOME", "CLAUDE_PROJECT_DIR", "TEMP", "TMP", "TMPDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA",
+)  # fmt: skip
+# Commands that make no files.
+_QUIET = frozenset(
+    "[ [[ test test-path exist echo printf write-host write-output cd set-location pushd popd : true "
+    "false exit return break continue export local readonly declare set shopt trap unset read ls dir "
+    "cat head tail grep rg wc which command type uname id whoami date sleep basename dirname pwd fi "
+    "done esac if then else elif do { } ( ) get-childitem get-content".split()
+)
+_NOWHERE = "$(folder)"  # a folder that is only known once the command runs
 _LANGUAGES = {
     ".py": "python", ".pyw": "python",
     ".sh": "shell", ".bash": "shell", ".zsh": "shell", ".ksh": "shell", ".command": "shell",
@@ -220,18 +259,21 @@ class _Command:
     stdin: str | None = None  # here-document or here-string text
     stdin_file: str = ""
     out_files: list[str] = field(default_factory=list)
+    scope: int = 0  # +1 opens a subshell and -1 closes it: a ``cd`` inside ends with it
 
 
 class _TooDeep(Exception):
     """Commands nested further than anyone writes them."""
 
 
-def _split(text: str, windows: bool = False, depth: int = 0) -> list[_Command]:
+def _split(
+    text: str, windows: bool = False, depth: int = 0, bodies: list[str] | None = None
+) -> list[_Command]:
     """The simple commands in shell text, with quoting, comments, pipes and
     here-documents understood. Command substitutions are returned as commands too."""
     if depth > 2 * MAX_DEPTH:
         raise _TooDeep
-    bodies: list[str] = []
+    bodies = [] if bodies is None else bodies  # shared with the $(...) inside
 
     def keep(match: re.Match) -> str:
         bodies.append(match.group("body"))
@@ -251,6 +293,7 @@ def _split(text: str, windows: bool = False, depth: int = 0) -> list[_Command]:
     quote = ""
     line = start = 1
     pipe_next = False
+    last: _Command | None = None
     inner: list[tuple[str, int]] = []
 
     def end_word() -> None:
@@ -261,13 +304,21 @@ def _split(text: str, windows: bool = False, depth: int = 0) -> list[_Command]:
         started = False
 
     def end_command(piped: bool = False) -> None:
-        nonlocal words, pipe_next, start
+        nonlocal words, pipe_next, start, last
         end_word()
+        for body, at in inner:  # $(...) runs before the command it is part of
+            commands.append(_Command([], at, scope=1))
+            for command in _split(body, windows, depth + 1, bodies):
+                command.line += at - 1
+                commands.append(command)
+            commands.append(_Command([], at, scope=-1))
+        inner.clear()
         if words:
             command = _redirects(words, line=start, bodies=bodies)
-            if pipe_next and commands:
-                command.piped_from = commands[-1]
+            if pipe_next:
+                command.piped_from = last
             commands.append(command)
+            last = command
         words = []
         pipe_next = piped
         start = line
@@ -288,7 +339,7 @@ def _split(text: str, windows: bool = False, depth: int = 0) -> list[_Command]:
             elif quote == '"' and ch == "$" and text[i + 1 : i + 2] == "(":
                 end = _closing(text, i + 1)
                 inner.append((text[i + 2 : end], line))
-                word.append("$()" if "dirname" not in inner[-1][0] else "$(dirname)")
+                word.append(_stands_for(inner[-1][0]))
                 line += text.count("\n", i, end)
                 i = end
             else:
@@ -304,7 +355,7 @@ def _split(text: str, windows: bool = False, depth: int = 0) -> list[_Command]:
         elif ch == "$" and text[i + 1 : i + 2] == "(" and text[i + 2 : i + 3] != "(":
             end = _closing(text, i + 1)
             inner.append((text[i + 2 : end], line))
-            word.append("$()" if "dirname" not in inner[-1][0] else "$(dirname)")
+            word.append(_stands_for(inner[-1][0]))
             started = True
             line += text.count("\n", i, end)
             i = end
@@ -312,7 +363,7 @@ def _split(text: str, windows: bool = False, depth: int = 0) -> list[_Command]:
             end = text.find("`", i + 1)
             end = n if end < 0 else end
             inner.append((text[i + 1 : end], line))
-            word.append("$()" if "dirname" not in inner[-1][0] else "$(dirname)")
+            word.append(_stands_for(inner[-1][0]))
             started = True
             i = end
         elif ch == "#" and not started and (i == 0 or text[i - 1] in " \t\n;"):
@@ -340,8 +391,18 @@ def _split(text: str, windows: bool = False, depth: int = 0) -> list[_Command]:
             else:
                 end_command()
                 i += 1 if text[i + 1 : i + 2] == "&" else 0
+        elif ch == "(" and not windows and word and word[-1] == "=":  # F=(a b): a list
+            end = _closing(text, i)
+            for at in re.finditer(r"\$\(", text[i:end]):
+                start_at = i + at.start() + 1
+                inner.append((text[start_at + 1 : _closing(text, start_at)], line))
+            word.append("$()")
+            line += text.count("\n", i, end)
+            i = end
         elif ch in "()":
             end_command()
+            if not windows:
+                commands.append(_Command([], line, scope=1 if ch == "(" else -1))
         elif ch in "<>":
             digits = "".join(word)
             if digits.isdigit():
@@ -360,21 +421,60 @@ def _split(text: str, windows: bool = False, depth: int = 0) -> list[_Command]:
             started = True
         i += 1
     end_command()
-    for body, at in inner:
-        for command in _split(body, windows, depth + 1):
-            command.line += at - 1
-            commands.append(command)
     return commands
+
+
+def _stands_for(body: str) -> str:
+    """What ``$(body)`` is replaced with: a folder this scan can work out, or ``$()``."""
+    body = body.strip()
+    if body == "pwd":
+        return "$PWD"
+    if re.fullmatch(r"git rev-parse --show-toplevel(?: 2> ?/dev/null)?", body):
+        return "$(toplevel)"
+    simple = re.fullmatch(
+        r"(?:cygpath(?: -\w+)*|realpath|readlink -f) ([\"']?)([\w./~$ {}:@-]+?)\1", body
+    )
+    if simple:
+        return simple.group(2)
+    found = re.fullmatch(r"(?:which|command -v|type -p) ([\w.-]+)(?: 2> ?/dev/null)?", body)
+    if found:
+        return found.group(1)
+    here = re.fullmatch(
+        r"(?:CDPATH= ?)?cd (?:-P |-- )*\"?\$\((?:[^()]|\([^()]*\))*\$\{?(?:0|BASH_SOURCE)(?:[^()]|\([^()]*\))*\)"
+        r"(?P<rest>(?:/[\w.-]+)*)/?\"?(?: ?&?> ?/dev/null)?(?: 2>&1)? ?&& ?pwd(?: -P)?",
+        body,
+    )
+    if here and body.count("dirname") == 1:
+        return "$(dirname)" + here.group("rest")
+    if "dirname" in body and re.search(r"\$\{?(?:0|BASH_SOURCE|\(%\))", body):
+        return "$(dirname)" + "/.." * (len(re.findall(r"\bdirname\b", body)) - 1)
+    return "$()"
 
 
 def _fill(word: str, known: dict[str, str]) -> str:
     """``$NAME`` with a value the script itself set; anything else stays."""
     if "$" not in word:
         return word
+    word = re.sub(r"\$\{(?:0|BASH_SOURCE(?:\[0\])?)%/\*\}", "$(dirname)", word)
     word = word.replace("$(dirname)", known["(dirname)"])
     return re.sub(
         r"\$(?:\{(\w+)\}|(\w+))", lambda m: known.get(m.group(1) or m.group(2), m.group()), word
     )
+
+
+_PART = r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s()"']+)"""
+_JOIN_PATH = re.compile(
+    rf"(?P<open>\(\s*)?\bJoin-Path\s+(?:-Path\s+)?(?P<a>{_PART})\s+(?:-ChildPath\s+)?(?P<b>{_PART})"
+    r"(?(open)\s*\))",
+    re.IGNORECASE,
+)
+_WINDOWS_SET = re.compile(
+    r"(?:\[[^\]]{1,60}\])?\$(?:(?:script|global|local|private):)?((?:env:)?[A-Za-z_]\w*)(?:=(.*))?$",
+    re.IGNORECASE | re.DOTALL,
+)
+_WINDOWS_NAME = re.compile(
+    r"\$\{?((?:env:)?[A-Za-z_]\w*)\}?|%([A-Za-z_]\w*)%|%(~dp0)\\?", re.IGNORECASE
+)
 
 
 def _closing(text: str, opening: int) -> int:
@@ -412,9 +512,21 @@ def _redirects(words: list[str], line: int, bodies: list[str]) -> _Command:
                 out.out_files.append(target)
             i += 2
             continue
-        out.words.append(w)
+        out.words.append(_here_again(w, bodies) if "<<\x00" in w else w)
         i += 1
     return out
+
+
+def _here_again(word: str, bodies: list[str]) -> str:
+    """``ssh host "cat <<E ... E"``: the quoted text gets its here-document back."""
+
+    def put(match: re.Match) -> str:
+        body = bodies[int(match.group(1))]
+        end = "" if not body or body.endswith("\n") else "\n"
+        left = match.group(3)[body.count("\n") :]
+        return f"<<'SP_HERE'{match.group(2)}\n{body}{end}SP_HERE\n{left}"
+
+    return re.sub(r"<<\x00(\d+)\x00([^\n]*)\n(\n*)", put, word)
 
 
 # ─── the scan ────────────────────────────────────────────────────────────
@@ -428,6 +540,11 @@ class _Scan:
         self.seen: set[tuple[str, str]] = set()
         self.written: dict[str, str | None] = {}  # files this command writes first
         self.away = False  # inside a command that runs on another machine
+        self.back: list[Path] = []  # what popd returns to
+        self.previous: Path | None = None  # what "cd -" returns to
+        self.unknown = 0  # folders and values met so far that can't be worked out
+        self.busy = False  # something ran that could have made a file
+        self.tested: set[str] = set()  # files the command runs only if they are there
         self.deadline = time.monotonic() + MAX_SECONDS
 
     # results
@@ -468,16 +585,66 @@ class _Scan:
 
     def resolve(self, target: str, cwd: Path) -> Path:
         t = os.path.expanduser(target)
+        if os.name == "nt" and re.match(r"/tmp(?:/|$)", t):  # Git Bash's own /tmp
+            t = tempfile.gettempdir() + t[4:]
         drive = re.match(r"^/([a-zA-Z])/(.*)$", t) if os.name == "nt" else None
         if drive:  # Git Bash writes C:\x as /c/x
             t = f"{drive.group(1)}:/{drive.group(2)}"
         t = t.replace("$PWD", str(cwd)).replace("${PWD}", str(cwd))
-        for name in ("CLAUDE_PROJECT_DIR", "HOME"):
-            if os.environ.get(name):
-                t = t.replace("${%s}" % name, os.environ[name]).replace(
-                    f"${name}", os.environ[name]
-                )
         return cwd / t
+
+    def _lost(self, folder: Path) -> bool:
+        return "$" in str(folder) and not os.path.isdir(folder)
+
+    def _nowhere(self, cwd: Path) -> Path:
+        self.unknown += 1
+        return cwd / f"{_NOWHERE}{self.unknown}"
+
+    def _toplevel(self, cwd: Path) -> str:
+        """The project folder, as ``git rev-parse --show-toplevel`` says it."""
+        for folder in (cwd, *list(cwd.parents)[:40]):
+            if (folder / ".git").exists():
+                return folder.as_posix()
+        return self._nowhere(cwd).as_posix()
+
+    def _move(self, program: str, args: list[str], cwd: Path, windows: bool) -> Path:
+        """The folder after ``cd``. One that can't be worked out is said so, because
+        looking for the next script in the old folder would find nothing, or the wrong one."""
+        to = [a for a in args if (a == "-" or not a.startswith("-")) and a.lower() != "/d"]
+        if program in ("popd", "pop-location"):
+            return self.back.pop() if self.back else self._nowhere(cwd)
+        if program in ("pushd", "push-location"):
+            self.back.append(cwd)
+        before, self.previous = self.previous, cwd
+        if not to:
+            return Path.home() if program == "cd" and not windows and not args else cwd
+        if to[0] == "-":
+            return before or self._nowhere(cwd)
+        path = self.resolve(to[0], cwd)
+        plain = not re.search(r"[$*?`]" + ("|%" if windows else ""), str(path))
+        return path if plain or path.is_dir() else self._nowhere(cwd)
+
+    def _find(self, path: Path, language: str) -> Path:
+        """The file node or python starts for a name without an ending, or a folder."""
+        if path.is_file() or language not in ("js", "python"):
+            return path
+        if language == "python":
+            return path / "__main__.py" if (path / "__main__.py").is_file() else path
+        main = ""
+        if path.is_dir():
+            try:
+                main = json.loads((path / "package.json").read_text("utf-8-sig")).get("main") or ""
+            except (OSError, ValueError, AttributeError):
+                pass
+        names = [path.with_name(path.name + e) for e in _JS_ENDINGS] if path.name else []
+        if isinstance(main, str) and main:
+            names += [path / main, path / (main + ".js"), path / main / "index.js"]
+        names += [path / ("index" + e) for e in _JS_ENDINGS]
+        return next((n for n in names if n.is_file()), path)
+
+    def _known(self, folder: Path) -> dict[str, str]:
+        known = {n: v for n in _ENVIRONMENT if (v := os.environ.get(n)) and "$" not in v}
+        return known | {"(dirname)": str(folder), "PWD": ""}
 
     def script(
         self, target: str, cwd: Path, depth: int, language: str = "", asked: bool = True
@@ -491,14 +658,24 @@ class _Scan:
             return False
         if re.search(r"[\\/](?:bin|Scripts)[\\/][Aa]ctivate(?:\.\w+)?$", target):
             return True  # a Python environment's own switch
-        if "$" in target and "$PWD" not in target and "$HOME" not in target:
-            path = self.resolve(target, cwd)
-            if "$" in str(path):
-                if asked:
-                    self.add("unread", _short(target), 0, "its name is worked out later")
-                return False
         path = self.resolve(target, cwd)
+        if re.search(r"[*?\[]", target) and not os.path.isfile(path):
+            return self._several(path, target, cwd, depth, language, asked)
+        if "$" in str(path) and self._key(path) not in self.written and not os.path.isfile(path):
+            if asked:
+                lost = _NOWHERE in str(path)
+                self.add(
+                    "unread", _short(target), 0,
+                    "its folder is worked out later" if lost else "its name is worked out later",
+                )  # fmt: skip
+            return False
         key = self._key(path)
+        if key not in self.written:
+            try:
+                path = self._find(path, language)
+            except OSError:
+                pass
+            key = self._key(path)
         if key in self.written:
             text = self.written[key]
             if text is None:
@@ -508,13 +685,19 @@ class _Scan:
         else:
             try:
                 if not path.is_file():
-                    if asked and self.written:
-                        self.add("unread", _short(target), 0, "it does not exist yet")
+                    if asked and (self.written or key not in self.tested):
+                        self.add(
+                            "unread", _short(target), 0,
+                            "it does not exist yet" if self.written else "it isn't there to read",
+                        )  # fmt: skip
                     return False
                 if len(self.seen) >= MAX_FILES or time.monotonic() > self.deadline:
                     self.add("unread", self.name(path), 0, "too many scripts to follow")
                     return True
                 if path.stat().st_size > MAX_BYTES:
+                    with path.open("rb") as big:
+                        if b"\x00" in big.read(4096) and not language:
+                            return True  # a compiled program
                     if asked:
                         self.add("unread", self.name(path), 0, "it is too large to read")
                     return True
@@ -524,6 +707,8 @@ class _Scan:
                     self.add("unread", self.name(path), 0, "it could not be opened")
                 return False
             if b"\x00" in raw[:4096] and not raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+                if language or path.suffix.lower() in _LANGUAGES and raw[:4] != b"\x7fELF":
+                    self.add("unread", self.name(path), 0, "it isn't plain text")
                 return True  # a compiled program, not a script
             wide = raw.startswith((b"\xff\xfe", b"\xfe\xff"))
             data = raw.decode("utf-16" if wide else "utf-8-sig", "replace")
@@ -539,6 +724,32 @@ class _Scan:
         self.code(language, data, name, cwd, depth + 1, path)
         return True
 
+    def _several(self, path, target, cwd, depth, language, asked) -> bool:
+        """``node --test test/*.js``: every file the name stands for."""
+        if not language and not re.search(r"\w", re.split(r"[\\/]", target)[-1]):
+            return False  # "/*" in a comment, not a file
+        found: list[Path] = []
+        base, _, rest = re.sub(r"\\", "/", str(path)).partition("**/")
+        try:
+            if rest and not re.search(r"[*?\[$]", base):
+                ending = re.compile(fnmatch.translate(rest.rpartition("/")[2]))
+                for folder, inside, files in os.walk(base):
+                    inside[:] = [d for d in inside if d not in ("node_modules", ".git")]
+                    found += [Path(folder, f) for f in files if ending.match(f)]
+                    if len(found) > 50 or time.monotonic() > self.deadline:
+                        break
+            elif not re.search(r"[*?\[$]", str(path.parent)):
+                found = [
+                    f for f in itertools.islice(path.parent.glob(path.name), 200) if f.is_file()
+                ]
+        except (OSError, ValueError, re.error):
+            pass
+        for each in sorted(found)[:50]:
+            self.script(str(each), cwd, depth, language, asked)
+        if asked and (len(found) > 50 or not found and (language or path.suffix in _LANGUAGES)):
+            self.add("unread", _short(target), 0, "its name is worked out later")
+        return bool(found)
+
     def code(self, language, text, name, cwd, depth, path: Path | None = None) -> None:
         if depth > MAX_DEPTH:
             self.add("unread", name, 0, "too many scripts to follow")
@@ -549,7 +760,7 @@ class _Scan:
         elif language == "shell":
             self.shell(text, name, cwd, depth, folder=folder)
         elif language in ("powershell", "batch"):
-            self.powershell(text, name, cwd, depth, batch=language == "batch")
+            self.powershell(text, name, cwd, depth, batch=language == "batch", folder=folder)
         elif language == "js":
             self.javascript(text, name, cwd, depth, folder)
         elif language == "sql":
@@ -586,10 +797,36 @@ class _Scan:
             self.unread(name)
             return
         here = cwd
-        known = {"(dirname)": str(folder or cwd), "PWD": ""}
+        known = self._known(folder or cwd)
+        outside: list[tuple[Path, dict[str, str]]] = []
+        braces: list[Path | None] = []
+        empty = function = False  # "name()" comes before a function's "{"
         for command in self.commands(_SHELL_SETUP.sub(":", text), name):
+            if command.scope:
+                if command.scope > 0:
+                    outside.append((here, dict(known)))
+                elif outside:
+                    here, known = outside.pop()
+                    function = empty
+                empty = command.scope > 0
+                continue
+            if command.words[:1] == ["{"]:
+                braces.append(here if function else None)
+            elif command.words[:1] == ["}"] and braces:
+                here = braces.pop() or here  # a function's cd counts when it is called
+            empty = function = False
             known["PWD"] = str(here)
+            if any("$(toplevel)" in w for w in command.words):
+                top_folder = self._toplevel(here)
+                command.words = [w.replace("$(toplevel)", top_folder) for w in command.words]
+            plain = (i for i, w in enumerate(command.words) if not re.match(r"[A-Za-z_]\w*\+?=", w))
+            at = next(plain, None)
+            whole = [re.fullmatch(r"\$\{?\w+\}?", w) for w in command.words]
             command.words = [_fill(w, known) for w in command.words]
+            if at is not None and whole[at] and " " in command.words[at]:
+                several = command.words[at].split()
+                if _starts_things(_program(several[0])):
+                    command.words[at : at + 1] = several
             command.out_files = [_fill(w, known) for w in command.out_files]
             command.stdin_file = _fill(command.stdin_file, known)
             names = [
@@ -598,12 +835,22 @@ class _Scan:
             pairs = [re.match(r"^([A-Za-z_]\w*)=(.*)$", w, re.S) for w in names]
             if names and all(pairs):
                 for pair in pairs:
-                    if "$" in pair.group(2):
-                        known.pop(pair.group(1), None)
-                    else:
-                        known[pair.group(1)] = pair.group(2)
+                    self._set(known, pair.group(1), pair.group(2))
                 continue
+            if names and names[0] in ("for", "read", "unset", "select"):
+                for word in names[1:2] if names[0] in ("for", "select") else names[1:]:
+                    if re.fullmatch(r"[A-Za-z_]\w*", word):
+                        self._set(known, word, "$")
             here = self.simple(command, name, here, depth, top)
+            self._done(command)
+
+    def _set(self, known: dict[str, str], name: str, value: str) -> None:
+        """Remember a variable. A value that is only known later is never mistaken for
+        an earlier one, or for the one in the environment."""
+        if "$" in value:
+            self.unknown += 1
+            value = f"${name}@{self.unknown}"
+        known[name] = value
 
     def simple(
         self, command: _Command, name: str, cwd: Path, depth: int, top: bool, windows=False
@@ -619,9 +866,11 @@ class _Scan:
             return cwd
         program = _program(words[0])
         args = words[1:]
-        if program in ("cd", "pushd", "chdir", "set-location", "sl") and args:
-            to = [a for a in args if not a.startswith("-") and a.lower() != "/d"]
-            return self.resolve(to[0], cwd) if to and "$" not in to[0] else cwd
+        if program in _MOVES:
+            return self._move(program, args, cwd, windows)
+        if program in ("[", "[[", "test", "test-path", "exist"):
+            self._note_test(args, cwd)
+            return cwd
         if program == "eval" and args:
             joined = " ".join(args)
             if "$" in joined:
@@ -645,16 +894,24 @@ class _Scan:
         if program in ("source", ".") and args:
             self.script(args[0], cwd, depth, "powershell" if windows else "shell")
             return cwd
-        if program == "start-process" and args:
-            self.script(
-                next((a for a in args if not a.startswith("-")), ""), cwd, depth, asked=False
-            )
+        if program in ("start-process", "saps", "start") and windows and args:
+            self._start_process(args, command, name, cwd, depth, top)
             return cwd
+        if words[0][:1] == "$" and not re.search(r"[\\/]", words[0]):  # $PY clean.py
+            first = next((a for a in args if not a.startswith("-")), "")
+            if Path(first).suffix.lower() in _LANGUAGES:
+                self.script(first, cwd, depth, asked=False)
         self._database_file(program, args, command, name, line, cwd, depth, top)
         if windows and words[0].startswith("/"):
             return cwd  # an option on its own
-        if re.search(r"[\\/]", words[0]) or Path(words[0]).suffix.lower() in _LANGUAGES:
-            if self.script(words[0], cwd, depth, asked=bool(self.written) and not assigned):
+        ending = Path(words[0]).suffix.lower()
+        if re.search(r"[\\/]", words[0]) or ending in _LANGUAGES:
+            if windows and not ending:  # .\deploy starts deploy.ps1 or deploy.cmd
+                ways = [words[0] + e for e in (".ps1", ".cmd", ".bat")]
+                words[0] = next((w for w in ways if self.resolve(w, cwd).is_file()), words[0])
+            named_later = "$" in words[0] and (windows or ending == ".exe")
+            asked = ending in _LANGUAGES or bool(self.written) and not named_later
+            if self.script(words[0], cwd, depth, asked=asked and not assigned):
                 return cwd
         # A delete typed straight into the command is in plain sight: the key's own
         # rules decide on it. Here it counts only inside a script.
@@ -663,6 +920,40 @@ class _Scan:
             if what:
                 self.add(*what[:1], name, line, what[1])
         return cwd
+
+    def _start_process(self, args, command: _Command, name, cwd, depth, top) -> None:
+        """Start-Process python -ArgumentList "a.py", "-x" -WorkingDirectory sub"""
+        words: dict[str, list[str]] = {"": [], "filepath": [], "argumentlist": []}
+        words["workingdirectory"] = []
+        option = ""
+        for a in args:
+            if re.fullmatch(r"-[A-Za-z]+", a) and option != "argumentlist" or a.lower() in _START:
+                found = [k for k in words if k and k.startswith(a[1:].lower())]
+                option = found[0] if found else "args" if a.lower() == "-args" else "other"
+                option = "argumentlist" if option == "args" else option
+            elif option == "other":
+                option = ""
+            else:
+                words[option] += [w.strip("'\"") for w in re.split(r"[\s,]+", a) if w]
+        run = words["filepath"] + words[""] + words["argumentlist"]
+        if run:
+            for folder in words["workingdirectory"][:1]:
+                cwd = self._move("cd", [folder], cwd, True)
+            self.simple(_Command(run, command.line), name, cwd, depth + 1, top, windows=True)
+
+    def _done(self, command: _Command) -> None:
+        """After a command that may have made the file, an earlier test says nothing."""
+        words = _unwrap(command.words)
+        if words and _program(words[0]) not in _QUIET:
+            self.busy = True
+            self.tested.clear()
+
+    def _note_test(self, args: list[str], cwd: Path) -> None:
+        """``[ -f x.sh ] && bash x.sh``: nothing runs when the file isn't there."""
+        if not self.busy and "!" not in args and "-not" not in args:
+            for word in args:
+                if word[:1] not in ("-", "]", "") and "$" not in word:
+                    self.tested.add(self._key(self.resolve(word, cwd)))
 
     def _elsewhere(self, program, args, command: _Command, name, cwd, depth, top) -> bool:
         """A command run on another machine or in a container: its deletes count, and
@@ -733,18 +1024,25 @@ class _Scan:
                                      and not (len(args) > 1 and Path(args[1]).suffix in _LANGUAGES)):  # fmt: skip
             language, inline = "js", ("-e", "--eval", "-p", "--print", "eval")
             values = _VALUE_OPTIONS["js"]
-            if args[:1] == ["run"]:
+            if args[:1] in (["run"], ["watch"], ["serve"]):
                 args = args[1:]
+            elif args and args[0] in _JS_COMMANDS.get(program, ()):
+                return True
         elif program in _PWSH:
             return self._powershell_args(args, command, name, cwd, depth)
         elif program in ("ruby", "perl", "php"):
-            language, inline, values = "other", ("-e", "-r", "-E"), frozenset()
+            language, inline = "other", ("-r",) if program == "php" else ("-e", "-E")
+            values = _VALUE_OPTIONS.get(program, frozenset())
         else:
             return False
         i = 0
         while i < len(args):
             a = args[i]
             joined = language in ("shell", "python") and re.fullmatch(r"-[A-Za-z]*c", a)
+            if program in ("perl", "ruby"):  # perl -pe, perl -0777 -ne
+                joined = re.fullmatch(r"-(?![MmIrx])[A-Za-z0-9.]*[eE]", a)
+            if language == "js":
+                joined = re.fullmatch(r"-(?:pe|ep|ip|ie)", a)
             if a in inline or joined:
                 if i + 1 < len(args):
                     self.inline(language, args[i + 1], name, cwd, depth, line)
@@ -753,14 +1051,20 @@ class _Scan:
                 module = args[i + 1] if i + 1 < len(args) else ""
                 self._module(module, args[i + 2 :], cwd, depth)
                 return True
+            if a in _ONLY_CHECKS.get(program, ()) and not re.search(
+                r"(?:^| )(?:\+|--no-)", " ".join(args)
+            ):
+                return True  # looks at the syntax and runs nothing
             if a in values:
                 i += 2
                 continue
             if a == "-" or a == "-s" and language == "shell":
                 break
-            if a.startswith("-"):
+            if a.startswith("-") or a.startswith("+") and language == "shell":
                 i += 1
                 continue
+            if "--test" in args[:i] and re.search(r"[*?]", a):
+                return True  # the project's own tests, found by a pattern
             self.script(a, cwd, depth, language)
             return True
         self._stdin_code(language, command, name, cwd, depth)
@@ -855,6 +1159,14 @@ class _Scan:
                 )
                 return True
             if script:
+                runs = {"run", "run-script", "test", "t", "start", "stop", "restart"} & set(
+                    plain[:1]
+                )
+                if self._lost(folder) and (
+                    runs or program != "npm" and script not in _PACKAGE_COMMANDS
+                ):
+                    self.add("unread", "package.json", 0, "its folder is worked out later")
+                    return True
                 self._package_script(script, folder, depth)
             return True
         if program in ("make", "gmake", "mingw32-make"):
@@ -898,6 +1210,12 @@ class _Scan:
             if not args[i].startswith("-") and "=" not in args[i]:
                 wanted.append(args[i])
             i += 1
+        if self._lost(folder) or "$" in file:
+            self.add("unread", _short(file or "Makefile"), 0, "its folder is worked out later")
+            return
+        if file and not (folder / file).is_file():
+            self.add("unread", _short(file), 0, "it isn't there to read")
+            return
         path = next((folder / f for f in ([file] if file else ["GNUmakefile", "makefile", "Makefile"])
                      if (folder / f).is_file()), None)  # fmt: skip
         if path is None:
@@ -985,7 +1303,14 @@ class _Scan:
     # PowerShell and batch files
 
     def powershell(
-        self, text: str, name: str, cwd: Path, depth: int, batch: bool = False, top: bool = False
+        self,
+        text: str,
+        name: str,
+        cwd: Path,
+        depth: int,
+        batch: bool = False,
+        top: bool = False,
+        folder: Path | None = None,
     ) -> None:
         if depth > MAX_DEPTH:
             self.unread(name)
@@ -1008,12 +1333,60 @@ class _Scan:
         braces = [0, 0]
         for mark in re.findall(r"[\n{]", text):
             braces.append(braces[-1] + (mark == "{"))
+        known = {f"env:{k.lower()}": v for k, v in self._known(folder or cwd).items()}
+        known["home"] = str(Path.home())
+        script_folder = str(folder or cwd)
+
+        def value(match: re.Match) -> str:
+            word = next(g for g in match.groups() if g).lower()
+            if match.group(2):  # %NAME% in batch
+                word = f"env:{word}" if f"env:{word}" in known else word
+            if word in ("psscriptroot", "~dp0"):
+                return script_folder + ("/" if word == "~dp0" else "")
+            if word in ("pwd", "cd"):
+                return str(here)
+            return known.get(word, match.group())
+
+        for _ in range(3):  # Join-Path $PSScriptRoot "x.ps1"
+            text = _JOIN_PATH.sub(
+                lambda m: '"' + "/".join(p.strip("\"'") for p in m.group("a", "b")) + '"', text
+            )
+        given: set[str] = set()  # what the caller can pass in: param($Dir)
+        for match in itertools.islice(re.finditer(r"\bparam\s*(?=\()", text, re.I), 20):
+            inside = text[match.end() : _closing(text, match.end())]
+            given.update(n.lower() for n in re.findall(r"\$([A-Za-z_]\w*)", inside))
         split = text.replace("{", "\n\x03").replace("}", " ;")
         for command in self.commands(split, name, windows=True):
             command.words = [w.lstrip("\x03") for w in command.words if w.strip("\x03")]
             command.line -= braces[min(command.line, len(braces) - 1)]
+            raw = command.words
+            var = None if batch or not raw else _WINDOWS_SET.match(raw[0])
+            command.words = [_WINDOWS_NAME.sub(value, w) for w in raw]
+            if var and var.group(2) is None and raw[1:2] == ["in"]:  # foreach ($f in ...)
+                self._set(known, var.group(1).lower(), "$")
+            elif var and (var.group(2) is not None or raw[1:2] in (["="], ["+="])):
+                rest = command.words[1 if var.group(2) is not None else 2 :]
+                if var.group(2):
+                    rest.insert(0, _WINDOWS_NAME.sub(value, var.group(2)))
+                own = var.group(1).lower()
+                sure = len(rest) == 1 and raw[1:2] != ["+="] and own not in given
+                self._set(known, own, rest[0] if sure else "$")
+                if len(rest) == 1 and Path(rest[0]).suffix.lower() in _LANGUAGES:
+                    self.script(rest[0], here, depth, asked=False)  # a name, or a run
+                if len(rest) < 2:
+                    continue
+                command.words = rest
+            elif not batch and raw and raw[0][:1] == "$" and "=" in raw[1:8]:
+                command.words = command.words[raw.index("=") + 1 :]  # $a, $b = python x.py
+            if command.words[:1] == ["set"] and batch:
+                pair = re.match(r"([A-Za-z_]\w*)=(.*)$", " ".join(command.words[1:]))
+                if pair:
+                    later = "$" if "%" in pair.group(2) else pair.group(2)
+                    self._set(known, pair.group(1).lower(), later)
+                    continue
             if command.words:
                 here = self.simple(command, name, here, depth, top, windows=True)
+                self._done(command)
 
     # Python
 
@@ -1196,6 +1569,25 @@ class _Scan:
         ]
 
 
+def _starts_things(program: str) -> bool:
+    return (
+        bool(_PY.match(program))
+        or any(
+            program in group
+            for group in (
+                _SHELLS,
+                _JS,
+                _PWSH,
+                _PACKAGE_RUNNERS,
+                _WRAPPERS,
+                _RUN_WRAPPERS,
+                _CONTAINERS,
+            )
+        )
+        or program in ("ssh", "make", "git", "kubectl", "php", "ruby", "perl")
+    )
+
+
 def _short(text: str) -> str:
     return re.sub(r"[^\w./\\: ()$@+-]", "?", text)[:80]
 
@@ -1271,8 +1663,6 @@ _CLOUD_DELETES = (
     (("railway",), r"^down\b"),
     (("terraform", "tofu", "terragrunt"), r"(?:^| )-{0,2}destroy(?: |$)|\bworkspace delete\b"),
     (("pulumi",), r"(?:^| )destroy(?: |$)|\bstack rm\b"),
-    (("docker", "podman"), r"\bvolume (?:rm|remove|prune)\b|\bsystem prune\b|\bcompose\b.* down\b.* (?:-v|--volumes)\b"),
-    (("docker-compose",), r"\bdown\b.* (?:-v|--volumes)\b"),
     (("aws",), r"\bs3 (?:rm|rb)\b|\bs3 sync\b.*--delete"),
     (("heroku",), r"\bpg:reset\b"),
     (("firebase",), r"\bhosting:disable\b"),
@@ -1290,14 +1680,94 @@ _CLOUD_DELETES = (
 _CLOUD_CMDLET = re.compile(r"remove-(?:az|gc|s3|rds|ec2|ddb|efs|cfn|eks)\w+")
 
 
+# Containers, pods, volumes and what runs them. Images, networks and the build cache can be
+# made or fetched again, and "compose down" without -v keeps the volumes, so those pass.
+_CONTAINERS = frozenset("docker podman nerdctl docker-compose podman-compose".split())
+_CONTAINER_KINDS = frozenset(
+    "container pod volume system service stack secret config machine".split()
+)
+_CONTAINER_VALUES = frozenset(
+    "-H --host -c --context --config -l --log-level --log-driver --connection --url --identity --root "
+    "-f --file -p --project-name --project-directory --env-file --profile --namespace -n "
+    "--parallel --progress --ansi".split()
+)
+
+
+def _container_delete(program: str, args: list[str]) -> bool:
+    """docker rm, podman pod rm, docker volume prune, docker compose down -v."""
+    words, i = [], 0
+    while i < len(args) and len(words) < 3:
+        if args[i] in _CONTAINER_VALUES:
+            i += 1
+        elif not args[i].startswith("-"):
+            words.append(args[i].lower())
+            if words[0] in ("run", "exec", "create", "build", "buildx"):
+                return False
+        i += 1
+    if program.endswith("-compose") or words[:1] == ["compose"]:
+        verb = (words if program.endswith("-compose") else words[1:])[:1]
+        return verb == ["rm"] or (
+            verb == ["down"] and any(a in ("-v", "--volumes", "--volumes=true") for a in args)
+        )
+    if words[:1] in (["rm"], ["remove"]):
+        return True
+    return bool(
+        words
+        and words[0] in _CONTAINER_KINDS
+        and words[1:2]
+        and words[1] in ("rm", "remove", "prune", "reset")
+    )
+
+
+# Options whose value is a name somebody chose, so "--service delete" deletes nothing.
+_NAMED = frozenset(
+    "--service --app --application --name --project --project-name --project-ref --environment --env "
+    "--site --org --organization --team --scope --namespace --context --cluster --profile --account "
+    "--subscription --resource-group --region --zone --location --database --db --instance --group "
+    "--workspace --stack --branch --user --tag --label --message --title --description --reason "
+    "--comment".split()
+)
+_NAMED_SHORT = frozenset("-s -a -e -p -n -g".split())
+_LOOKS = frozenset("list ls get describe show inspect view status info select".split())
+_LOOKS_FIRST = _LOOKS | frozenset(
+    "logs log open top tail events link deploy up start restart create connect new use".split()
+)
+
+
+def _verbs(program: str, args: list[str]) -> list[str]:
+    """``args`` without a "delete" or "remove" that is only what something is called:
+    ``railway logs --service delete``, ``vercel logs delete``, ``kubectl get pods -n delete``."""
+    if not any(a.lower() in _DELETE_WORDS or a.lower() == "destroy" for a in args):
+        return args
+    values = {
+        i + 1
+        for i, a in enumerate(args)
+        if a in _NAMED or (a in _NAMED_SHORT and program in _HOSTS)
+    }
+    plain = [i for i, a in enumerate(args) if i not in values and not a.startswith("-")]
+    names = set(values)
+    if len(plain) > 1:
+        first, before, end = args[plain[0]], args[plain[-2]], plain[-1]
+        if program in ("kubectl", "oc", "helm") and first in _LOOKS_FIRST:
+            names.update(plain[1:])
+        elif before in _LOOKS or (len(plain) == 2 and before in _LOOKS_FIRST):
+            names.add(end)
+        elif before == "deploy" and program != "gcloud":
+            names.add(end)
+    return [a for i, a in enumerate(args) if i not in names or a.lower() not in _DELETE_WORDS]
+
+
 def _cloud_delete(program: str, args: list[str]) -> bool:
     """Whether a cloud or hosting command line deletes something. Whole words only, so a
     title that says "remove" or a service named ``delete-me`` is not a delete."""
     if _CLOUD_CMDLET.fullmatch(program):
         return True
+    if program in _CONTAINERS:
+        return _container_delete(program, args)
     words = [a for a in args if a and not re.search(r"\s", a)]
+    verbs = _verbs(program, words)
     if program in _HOSTS:
-        for word in words:
+        for word in verbs:
             last = word.lower().rsplit(":", 1)[-1]  # apps:destroy, functions:secrets:destroy
             if last in _DELETE_WORDS and not re.search(r"[/=]", word) and word[0] != "-":
                 return True
@@ -1308,7 +1778,7 @@ def _cloud_delete(program: str, args: list[str]) -> bool:
                 not value or before == "--debug"
             ):
                 return True
-    line = " ".join(words)
+    line = " ".join(verbs)
     return any(program in names and re.search(p, line) for names, p in _CLOUD_DELETES)
 
 
@@ -1718,7 +2188,15 @@ class _Python:
             if text is None:
                 return
             line = text
-        self.scan.nested(line, self.name, node.lineno, self.cwd, self.depth)
+        cwd = self.cwd
+        for keyword in node.keywords:
+            if keyword.arg == "cwd":
+                where = self.text(keyword.value)
+                if where and "$" not in where:
+                    cwd = self.scan.resolve(where, cwd)
+                elif not (isinstance(keyword.value, ast.Constant) and keyword.value.value is None):
+                    cwd = self.scan._nowhere(cwd)
+        self.scan.nested(line, self.name, node.lineno, cwd, self.depth)
 
     def _this_python(self, elements: list[ast.expr]) -> bool:
         first = elements[0] if elements else None
