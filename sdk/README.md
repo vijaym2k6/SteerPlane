@@ -142,7 +142,7 @@ tamper-proof record of every decision. [See plans](https://www.steerplane.com/pl
 
 - Runs in the request path; limits hold even when the SteerPlane API can't be reached.
 - About 0.05 ms per check in the SDK.
-- 640+ Python and 23 TypeScript tests on every push (GitHub Actions: lint, type checks, Docker
+- 2,300+ Python and 24 TypeScript tests on every push (GitHub Actions: lint, type checks, Docker
   build), and real-model checks before every release.
 - Public [CHANGELOG](https://github.com/vijaym2k6/SteerPlane/blob/main/CHANGELOG.md) and
   [security policy](https://github.com/vijaym2k6/SteerPlane/blob/main/SECURITY.md).
@@ -150,6 +150,11 @@ tamper-proof record of every decision. [See plans](https://www.steerplane.com/pl
 
 ## What's new in 1.6.5
 
+- **The script check judges tools it doesn't know by their words:** `zfs destroy`, `stripe customers delete` or
+  `dotnet ef database drop` inside a script asks first, with no list naming them.
+- **A script is read whatever starts it** (`strace bash x.sh`, `streamlit run a.py`, `trap`, tmux, just, Task, Rake, npm
+  install scripts), and plain deletes in Go, Rust, Java, C# and notebooks, and through common database and cloud
+  libraries, are found. It is a text check, not a sandbox: it can't catch every delete.
 - **Removing a container is a delete too:** `docker rm`, `docker container prune`, `docker compose rm`, and the same in
   Podman and nerdctl. Images, networks and `docker compose down` without `-v` still pass.
 - **A script that isn't there to read asks first**, and so does one in a folder that is only worked out while the command runs

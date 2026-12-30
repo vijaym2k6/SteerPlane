@@ -10,7 +10,24 @@ delete, a missing script passed without a word, and a service named "delete" ask
 Looking into the second one showed a bigger gap: a script in a folder the check couldn't work out
 was looked for in the wrong place, not found, and allowed.
 
+Trying it with commands nobody had listed then showed the real weakness: the check only knew tools and
+launchers by name, and let everything else through. It now judges a tool it doesn't know by its words.
+
 ### Added
+- **Tools no list names.** "delete", "destroy", "drop", "purge" and the like count for any command line
+  tool inside a script (`zfs destroy`, `stripe customers delete`, `dotnet ef database drop`), and so does
+  SQL given to any database client. Words that are only a name, a search or a message don't, nor do package
+  managers, `--dry-run` and `--help`.
+- **Scripts started by any program:** `strace bash x.sh`, `aws-vault exec prod -- bash x.sh`,
+  `streamlit run a.py`, `bash <(cat x.sh)`, `trap 'rm -rf data' EXIT`, `tmux new -d 'bash x.sh'`,
+  `cat x.sh | ssh host bash`, and a project's own file run in its container.
+- **Task files:** just, Task, Composer, Deno, Rake, Poe, PDM, Hatch, `uv run`, npm install scripts,
+  `run-s`, `concurrently`, workspaces, and Ansible playbooks.
+- **More languages and notebooks:** plain deletes in Go, Rust, Java, Kotlin, C#, Lua, R, Julia, Elixir,
+  Swift and Groovy, and Jupyter notebooks that are run.
+- **Libraries:** Django, SQLAlchemy, Redis, MongoDB, boto3, Google Cloud, Azure, Docker, Kubernetes, Stripe,
+  Supabase, Firestore, Knex, Drizzle, Sequelize and others in Python and JavaScript.
+- **Git work that can't be got back:** a forced push, a deleted remote branch, `branch -D`, `stash drop`.
 - **Containers:** `docker rm`, `docker container rm` and `prune`, `docker compose rm`, `docker-compose rm`,
   swarm services, stacks, secrets and configs, and the same in Podman (pods too) and nerdctl, inside a
   script. Not reported, because they can be made or fetched again: images, networks, the build cache,
@@ -32,6 +49,12 @@ was looked for in the wrong place, not found, and allowed.
 - `python scripts/*.py`, `PY="python -u"; $PY clean.py`, `bash +x clean.sh` and `python app.pyz` are read,
   or asked about when they can't be.
 - `node --check`, `bash -n` and `php -l` run nothing, so they no longer ask.
+- `terraform plan -destroy`, `helm history delete`, `kubectl auth can-i delete`, a "drop table" in an SQL
+  comment, and removing what the script made with `mktemp` no longer ask.
+
+### Not covered
+- It reads text and is not a sandbox. A target put together while the script runs, a compiled program, an
+  installed package, `pytest` and other test runs, and what a web server does later on a request are not seen.
 
 ## [1.6.4]
 
