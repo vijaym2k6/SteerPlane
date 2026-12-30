@@ -317,3 +317,25 @@ def test_a_chat_with_a_run_is_charged_after_the_server_restarts(env):
 def test_usage_without_a_session_id_is_always_charged(env):
     _post(env, "antigravity", _chat("UserPromptSubmit", "a", session=""))
     assert len(_llm(env)) == 1
+
+
+def test_the_end_of_a_long_command_and_every_file_are_checked(env):
+    env.policy("coding-agents-safety", denied_actions=["Bash(*rm -rf*)", "Edit(*.env)"])
+    long = "echo " + "a" * 700 + "; rm -rf /data"
+    assert _post(env, "codex", _tool("Bash", "Bash", [long]))["decision"] == "deny"
+    files = [f"src/a{n}.py" for n in range(60)]
+    assert _post(env, "codex", _tool("apply_patch", "Edit", files))["decision"] is None
+    assert _post(env, "codex", _tool("apply_patch", "Edit", [*files, ".env"]))["decision"] == "deny"
+    claude = _tool("Bash") | {"tool_input": {"command": long}}
+    out = env.client.post(
+        "/hooks/claude-code", json=claude, headers={"Authorization": f"Bearer {SP_KEY}"}
+    ).json()
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    saved = str([st.metadata_json for st in env.steps()])
+    assert "a" * 495 in saved and "a" * 496 not in saved and "a20.py" not in saved
+
+
+def test_a_command_too_long_to_check_is_refused_but_long_text_is_not(env):
+    out = _post(env, "codex", _tool("Bash", "Bash", ["x" * 131_073]))
+    assert out["decision"] == "deny" and "too long to check" in out["reason"]
+    assert _post(env, "codex", _tool("mcp__docs__save", "", ["x" * 200_000]))["decision"] is None

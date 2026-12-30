@@ -211,3 +211,75 @@ def test_a_path_with_other_letters_is_read_correctly(home, server, monkeypatch, 
     monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(raw), "cp1252"))
     assert cc.main(["check-script", "--url", URL]) == 0
     assert verdict(json.loads(capsys.readouterr().out)) == "ask"
+
+
+# ─── modes in which Claude Code passes over an "ask" ─────────────────────
+
+FILE_CHANGES = [
+    "rm e.txt", "F=b; mv $F.txt b2.txt", "python x.py > log.txt", "env rm g", "timeout 5 rm h",
+    "sed -i s/x/y/ a", "mkdir d", "touch t", "echo hi | tee c", "rm -rf ../p/e && ls",
+    "r''m x", "\\rm x", "/bin/rm x", "cat a >> b", "Remove-Item b.txt", "Set-Content a hi",
+]  # fmt: skip
+STILL_ASKED = [
+    "git push 2>&1", "ls > /dev/null", "git status 2>/dev/null", "npm install x", "docker rm x",
+    "docker run --rm x", 'python -c "print(1)"', "railway volume delete", "cat README.md",
+    'node -e "a=>b"', "terraform destroy", "npm publish", "echo x >&2",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("mode", ["bypassPermissions", "auto", "plan"])
+def test_which_calls_claude_code_runs_without_asking(mode):
+    for tool in ("Bash", "PowerShell", "Monitor"):
+        assert [c for c in FILE_CHANGES if not cc.asked_in_vain(tool, c, mode)] == []
+        assert [c for c in STILL_ASKED if cc.asked_in_vain(tool, c, mode)] == []
+    for other in ("default", "acceptEdits", "dontAsk", "new-mode", "", None, 5, ["auto"]):
+        assert not cc.asked_in_vain("Bash", "rm x", other)
+
+
+@pytest.mark.parametrize("answer", ["ask", "deny", None, "unreachable"])
+def test_a_script_nobody_would_be_asked_about_is_refused(home, server, answer):
+    (home / "clean.py").write_text(SCRIPT)
+    server["answer"] = {"steerplane_script_check": True, "decision": answer}
+    if answer == "unreachable":
+        server["answer"] = urllib.error.URLError("down")
+
+    def go(command, mode):
+        return cc.check_script(event(home, command, permission_mode=mode), URL)
+
+    changes, plain = "python clean.py > log.txt", "python clean.py"
+    refused = go(changes, "bypassPermissions")
+    assert verdict(refused) == (None if answer is None else "deny")
+    assert server["sent"][-1]["steerplane_script"]["changes_files"] is True
+    if answer in ("ask", "unreachable"):
+        said = refused["hookSpecificOutput"]["permissionDecisionReason"]
+        assert "switch to the default mode" in said and "clean.py deletes" in said
+    as_before = {"deny": "deny", None: None}.get(answer, "ask")
+    assert verdict(go(plain, "bypassPermissions")) == as_before
+    assert server["sent"][-1]["steerplane_script"]["changes_files"] is False
+    assert verdict(go(changes, "default")) == as_before
+
+
+def test_the_reason_says_who_refused(home, server):
+    (home / "clean.py").write_text(SCRIPT)
+
+    def why(needs_person, mode="bypassPermissions", command="python clean.py > log.txt"):
+        server["answer"] = {
+            "steerplane_script_check": True,
+            "decision": "deny",
+            "needs_person": needs_person,
+        }
+        out = cc.check_script(event(home, command, permission_mode=mode), URL)
+        assert verdict(out) == "deny"
+        return out["hookSpecificOutput"]["permissionDecisionReason"]
+
+    assert "switch to the default mode" in why(True)
+    assert "This key doesn't allow that" in why(False)
+    assert "This key doesn't allow that" in why("yes")
+    assert "This key doesn't allow that" in why(True, mode="default")
+    assert "This key doesn't allow that" in why(True, command="python clean.py")
+
+
+def test_a_broken_check_is_refused_where_nobody_is_asked(home, server, monkeypatch):
+    monkeypatch.setattr(cc.script_check, "check_command", lambda *a, **k: 1 / 0)
+    out = cc.check_script(event(home, "python x.py > y", permission_mode="auto"), URL)
+    assert verdict(out) == "deny"

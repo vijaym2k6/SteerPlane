@@ -148,6 +148,15 @@ tamper-proof record of every decision. [See plans](https://www.steerplane.com/pl
   [security policy](https://github.com/vijaym2k6/SteerPlane/blob/main/SECURITY.md).
 - Maintained by Vijay M (Founder) and Sriraksha (Co-Founder).
 
+## What's new in 1.6.4
+
+- **The script check finds many more deletes:** Railway, Render, Supabase, Neon, PlanetScale, Firebase and others,
+  delete requests sent straight to a web API, framework database resets, and commands behind `railway run`, `ssh` or `docker exec`.
+- **Fewer false alarms:** a pull request title that says "remove" no longer asks.
+- **"Ask me first" holds in every Claude Code mode.** In bypass permissions, auto and plan mode Claude Code asks nobody
+  about file changes, so one that needs your OK is refused there, with the reason.
+- **Long commands are checked to the end**, and every file of a big patch, for Codex, Cursor and the other coding agents.
+
 ## What's new in 1.6.3
 
 - **Claude Code with your own server:** installing again replaces the hooks instead of adding a second

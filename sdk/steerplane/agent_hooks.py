@@ -61,8 +61,10 @@ _TOOL_TIMEOUT_SEC = APPROVAL_WAIT_SEC + 15
 # 5 minutes (as long as the key's own setting allows).
 _CURSOR_WAIT_SEC = 300
 _SHORT_TIMEOUT_SEC = 2.5  # Codex gives SessionEnd hooks 3 seconds at most
-_ARG_CAP = 500
-_MAX_ARGUMENTS = 8
+# The server checks commands and paths whole and saves only their start: a cut here
+# would hide the end of a long command, or the ninth file of a patch, from the rules.
+_ARG_CAP = 200_000
+_MAX_ARGUMENTS = 500
 _MAX_READ_BYTES = 64 * 1024 * 1024
 
 # Fields whose string value says what a tool acts on, across agents.
@@ -1496,7 +1498,7 @@ function toolArguments(tool, args) {
       else if (Array.isArray(v)) for (const x of v) if (typeof x === "string" && x.trim()) found.push(x);
     }
   }
-  return [...new Set(found.map((s) => s.slice(0, 500)))].slice(0, 8);
+  return [...new Set(found.map((s) => s.slice(0, 200000)))].slice(0, 500);
 }
 
 const SCAN_RULES = __SCAN_RULES__;
@@ -1760,7 +1762,7 @@ export default {
       const session = String((ctx && ctx.sessionId) || event.runId || "");
       const args = toolArguments(tool, event.params);
       for (const p of Array.isArray(event.derivedPaths) ? event.derivedPaths : []) {
-        if (typeof p === "string" && p && !args.includes(p) && args.length < 8) args.push(p.slice(0, 500));
+        if (typeof p === "string" && p && !args.includes(p) && args.length < 500) args.push(p.slice(0, 200000));
       }
       const answer = await ask({
         hook_event_name: "PreToolUse",
@@ -2228,8 +2230,8 @@ def _arguments(tool, args):
     if isinstance(args, dict):
         for field in FIELDS:
             value = args.get(field)
-            if isinstance(value, str) and value and value[:500] not in out:
-                out.append(value[:500])
+            if isinstance(value, str) and value and value[:200000] not in out:
+                out.append(value[:200000])
         if not out and tool.startswith("mcp_"):
             out.append(json.dumps(args, default=str)[:500])
     return out[:8]

@@ -29,6 +29,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 __all__ = ["KINDS", "Finding", "Report", "check_command"]
 
@@ -47,6 +48,14 @@ _BUILD_NAMES = frozenset(
 )
 
 _PY = re.compile(r"^(?:python|pypy|pythonw)[\d.]*$|^py$")
+# eval "$(ssh-agent -s)" and the like: how these tools say to set up a shell.
+_SHELL_SETUP = re.compile(
+    r"\beval[ \t]+(\"?)\$\([ \t]*(?:/(?:usr|opt|bin|home/linuxbrew)/(?:[\w.-]+/)*)?(?:ssh-agent(?: -[sc])?|direnv (?:hook|export) \w+|brew shellenv(?: \w+)?|"
+    r"(?:pyenv|rbenv|nodenv|goenv|jenv) (?:virtualenv-)?init(?: -)?(?: --?\w+)*(?: \w+)?|"
+    r"fnm env(?: --[\w=-]+)*|(?:zoxide|starship) init \w+|mise (?:activate|env)(?: -s)?(?: \w+)?|"
+    r"conda shell\.\w+ hook|opam env|dircolors(?: -b)?|"
+    r"minikube docker-env|docker-machine env [\w-]+)[ \t]*\)\1"
+)
 _SHELLS = frozenset(("bash", "sh", "zsh", "dash", "ksh", "ash", "fish"))
 _JS = frozenset(("node", "nodejs", "bun", "deno", "tsx", "ts-node", "ts-node-esm"))
 _PWSH = frozenset(("pwsh", "powershell"))
@@ -56,7 +65,15 @@ _WRAPPERS = frozenset(
     "sudo doas env time nohup nice ionice command exec builtin winpty caffeinate setsid stdbuf "
     "timeout gtimeout xargs watch npx bunx uvx dotenv cross-env then do else if while until ! {".split()
 )
-_RUN_WRAPPERS = frozenset(("uv", "poetry", "pipenv", "pdm", "hatch", "conda", "rye", "mise"))
+_RUN_WRAPPERS = frozenset(
+    "uv poetry pipenv pdm hatch conda rye mise railway doppler infisical op dotenvx".split()
+)
+# The command a package from the npm registry installs, where the names differ.
+_PACKAGES = {
+    "@railway/cli": "railway", "firebase-tools": "firebase", "netlify-cli": "netlify",
+    "sequelize-cli": "sequelize", "aws-cdk": "cdk", "@aws-amplify/cli": "amplify",
+    "@upstash/cli": "upstash", "@sentry/cli": "sentry-cli", "dotenv-cli": "dotenv",
+}  # fmt: skip
 _VALUE_OPTIONS = {
     "python": frozenset(("-W", "-X", "--check-hash-based-pycs")),
     "js": frozenset(
@@ -67,6 +84,27 @@ _VALUE_OPTIONS = {
     "sudo": frozenset(("-u", "--user", "-g", "--group")),
     "nice": frozenset(("-n",)),
     "xargs": frozenset(("-n", "-I", "-P", "-L", "-d", "-s", "-a")),
+    "uv": frozenset(
+        (
+            "--with",
+            "--python",
+            "-p",
+            "--extra",
+            "--group",
+            "--project",
+            "--env-file",
+            "--directory",
+            "--with-requirements",
+            "--with-editable",
+            "--index",
+        )
+    ),
+    "railway": frozenset(("-s", "--service", "-e", "--environment", "-p", "--project")),
+    "doppler": frozenset(("-p", "--project", "-c", "--config", "-t", "--token")),
+    "infisical": frozenset(("--env", "-e", "--projectId", "--path", "--token", "--domain")),
+    "op": frozenset(("--env-file", "--account", "--session")),
+    "dotenvx": frozenset(("-f", "--env-file", "-e", "--env")),
+    "dotenv": frozenset(("-e", "-f", "-v")),
 }
 _LANGUAGES = {
     ".py": "python", ".pyw": "python",
@@ -79,7 +117,7 @@ _LANGUAGES = {
 }  # fmt: skip
 
 _SQL_WIPE = re.compile(
-    r"\bDROP\s+(?:TABLE|DATABASE|SCHEMA)\b|\bTRUNCATE\s+(?:TABLE\s+)?[\w\"`\[.]+|"
+    r"\bDROP\s+(?:TABLE|DATABASE|SCHEMA|KEYSPACE)\b|\bTRUNCATE\s+(?:TABLE\s+)?[\w\"`\[.]+|"
     r"\bDELETE\s+FROM\s+[\w\"`\].\[]+\s*(?:;|$)",
     re.I | re.M,
 )
@@ -140,6 +178,9 @@ def _might_start_a_script(command: str) -> bool:
 
 
 def _program(token: str) -> str:
+    token = re.sub(r"(?<=[\w-])@[\w.^~-]+$", "", token)  # vercel@latest
+    if token.lower() in _PACKAGES:
+        return _PACKAGES[token.lower()]
     name = re.split(r"[\\/]", token)[-1].lower()
     return re.sub(r"\.(?:exe|cmd|bat)$", "", name) if "." in name else name
 
@@ -386,6 +427,7 @@ class _Scan:
         self.files: list[str] = []
         self.seen: set[tuple[str, str]] = set()
         self.written: dict[str, str | None] = {}  # files this command writes first
+        self.away = False  # inside a command that runs on another machine
         self.deadline = time.monotonic() + MAX_SECONDS
 
     # results
@@ -441,6 +483,8 @@ class _Scan:
         self, target: str, cwd: Path, depth: int, language: str = "", asked: bool = True
     ) -> bool:
         """Read one script file. ``asked`` is False for a guess (an import, a bare word)."""
+        if self.away:
+            return False
         if not target or depth > MAX_DEPTH:
             if target and asked:
                 self.add("unread", _short(target), 0, "too many scripts to follow")
@@ -543,7 +587,7 @@ class _Scan:
             return
         here = cwd
         known = {"(dirname)": str(folder or cwd), "PWD": ""}
-        for command in self.commands(text, name):
+        for command in self.commands(_SHELL_SETUP.sub(":", text), name):
             known["PWD"] = str(here)
             command.words = [_fill(w, known) for w in command.words]
             command.out_files = [_fill(w, known) for w in command.out_files]
@@ -590,6 +634,10 @@ class _Scan:
             if at is not None:
                 self.powershell(" ".join(args[at + 1 :]), name, cwd, depth + 1, batch=True, top=top)
             return cwd
+        if not top and _framework_reset(program, args):
+            self.add("deletes", name, line, "a database wipe")
+        if self._elsewhere(program, args, command, name, cwd, depth, top):
+            return cwd
         if self._interpreter(program, args, command, name, cwd, depth):
             return cwd
         if self._task_runner(program, args, name, cwd, depth):
@@ -615,6 +663,31 @@ class _Scan:
             if what:
                 self.add(*what[:1], name, line, what[1])
         return cwd
+
+    def _elsewhere(self, program, args, command: _Command, name, cwd, depth, top) -> bool:
+        """A command run on another machine or in a container: its deletes count, and
+        the files it names are not the ones here."""
+        text = _sent_command(program, args)
+        if text is None:
+            return False
+        if program == "ssh" and not text.strip():
+            text = command.stdin or ""
+            if command.stdin_file:
+                self.script(command.stdin_file, cwd, depth, "shell")
+        elif command.stdin is not None and _program(text.split()[0]) in _SQL_CLIENTS:
+            self.sql(command.stdin, name)
+        before, self.away = self.away, True
+        try:
+            if text.strip():
+                at = len(self.findings)
+                self.shell(text, name, cwd, depth + 1, top)
+                self.findings[at:] = [
+                    Finding(f.kind, f.file, command.line + max(f.line - 1, 0), f.what)
+                    for f in self.findings[at:]
+                ]
+        finally:
+            self.away = before
+        return True
 
     def _note_writes(self, command: _Command, cwd: Path, top: bool) -> None:
         """Files this command writes before a later part might run them."""
@@ -880,15 +953,15 @@ class _Scan:
             self.files.append(name)
 
     def _database_file(self, program, args, command, name, line, cwd, depth, top) -> None:
-        if program not in (
-            "psql",
-            "mysql",
-            "mariadb",
-            "sqlite3",
-            "sqlcmd",
-            "duckdb",
-            "clickhouse-client",
-        ):
+        if program not in _SQL_CLIENTS and (program not in _HOSTS or program in ("gh", "glab")):
+            return  # an issue's text may quote SQL
+        if not top:
+            for a in args:
+                if _SQL_WIPE.search(a):
+                    self.add("deletes", name, line, "a database wipe")
+        if program in _HOSTS:
+            if command.stdin is not None:
+                self.sql(command.stdin, name)
             return
         for flag in ("-f", "--file", "-i"):
             if flag in args[:-1]:
@@ -904,9 +977,9 @@ class _Scan:
         if source is not None and source.words and _program(source.words[0]) in ("cat", "type"):
             for a in source.words[1:]:
                 self.script(a, cwd, depth, "sql")
-        if not top:
-            for a in args:
-                if _SQL_WIPE.search(a):
+        elif source is not None and source.words and not top:
+            if _program(source.words[0]) in ("echo", "printf"):
+                if _SQL_WIPE.search(" ".join(source.words[1:])):
                     self.add("deletes", name, line, "a database wipe")
 
     # PowerShell and batch files
@@ -990,6 +1063,7 @@ class _Scan:
             if arg and _build_output(arg.group("arg").lstrip("/")):
                 continue
             self.add("deletes", name, _line(text, match.start()), "a file delete")
+        self.javascript_web(text, name)
         for match in re.finditer(
             r"\b(?:execSync|exec|execa|execaCommand|execaSync|spawn|spawnSync|execFile|execFileSync)\s*\(\s*"
             r"(?P<q>['\"`])(?P<cmd>(?:(?!(?P=q)).)*)(?P=q)(?:\s*,\s*\[(?P<args>[^\]]*)\])?",
@@ -1033,6 +1107,55 @@ class _Scan:
                     self.script(str(option), cwd, depth, "js", asked=False)
                     break
 
+    def api_deletes(self, text: str, name: str) -> None:
+        for at in _api_deletes(text):
+            if self.enough(name):
+                return
+            self.add("deletes", name, _line(text, at), "a delete request")
+
+    def enough(self, name: str) -> bool:
+        """Nothing more fits in the report, or the time is up (which is then said)."""
+        if time.monotonic() > self.deadline:
+            self.unread(name, "took too long to read")
+            return True
+        return len(self.findings) >= MAX_FINDINGS
+
+    def javascript_web(self, text: str, name: str) -> None:
+        """Deletes sent to a web API. A path on its own (``/api/x``) is the app's own server."""
+        for match in re.finditer(r"\bmethod\s*:\s*['\"`]delete['\"`]", text, re.I):
+            if self.enough(name):
+                return
+            near = text[max(0, match.start() - 300) : match.end() + 300]
+            at = min(match.start(), 300)
+            called = re.findall(
+                r"\b(?:fetch|request|axios|got|ky|ofetch)\s*\(\s*['\"`]([^'\"`\n]*)", near[:at]
+            )
+            named = re.search(r"\b(?:url|uri|path)\s*:\s*['\"`]([^'\"`\n]*)", near)
+            target = called[-1] if called else named.group(1) if named else ""
+            if not (target.startswith("/") or target and _local(target)):
+                self.add("deletes", name, _line(text, match.start()), "a delete request")
+        for match in re.finditer(
+            r"(?<![\w$])([\w$]{1,60})\s{0,99}\.\s{0,99}(?:delete|del)\s{0,9}\(\s{0,99}(?:['\"`]([^'\"`\n]*))?",
+            text,
+        ):
+            if self.enough(name):
+                return
+            owner, target = match.group(1), match.group(2) or ""
+            client = owner in ("axios", "got", "ky", "superagent", "needle")
+            if re.match(r"https?://", target) and not _local(target):
+                client = True
+            elif target.startswith("/") or target and _local(target):
+                client = False
+            if client:
+                self.add("deletes", name, _line(text, match.start()), "a delete request")
+        for match in re.finditer(
+            r"\bnew\s+(?:Delete(?:Bucket|Objects|Table|Stack|Volume|Snapshot|Cluster|FileSystem|"
+            r"DBInstance|DBCluster|DBSnapshot)|TerminateInstances)Command\b",
+            text,
+        ):
+            self.add("deletes", name, _line(text, match.start()), "a cloud or container delete")
+        self.api_deletes(text, name)
+
     # Ruby, Perl, PHP
 
     def other(self, text: str, name: str, cwd: Path, depth: int) -> None:
@@ -1050,6 +1173,13 @@ class _Scan:
             self.nested(
                 match.group("a") or match.group("b"), name, _line(text, match.start()), cwd, depth
             )
+        for match in re.finditer(
+            r"\bNet::HTTP::Delete\b|\b(?:HTTParty|RestClient|Faraday)\.delete\b|\bHttp::delete\s*\(|"
+            r"\bCURLOPT_CUSTOMREQUEST\s*(?:,|=>)\s*['\"]DELETE\b",
+            text,
+        ):
+            self.add("deletes", name, _line(text, match.start()), "a delete request")
+        self.api_deletes(text, name)
         for match in re.finditer(r"\beval\s*\(?\s*\(?\s*(?:base64_decode|Base64|decode)", text):
             self.add("hidden_code", name, _line(text, match.start()), "encoded code")
         for match in re.finditer(r"(['\"])((?:(?!\1).){6,2000})\1", text, re.S):
@@ -1098,6 +1228,8 @@ def _unwrap(words: list[str]) -> list[str]:
         first = _program(words[0])
         if first in _RUN_WRAPPERS and "run" in words[1:4]:
             words = words[words.index("run") + 1 :]
+        elif first == "bundle" and words[1:2] == ["exec"]:
+            words = words[2:]
         elif first in ("npx", "bunx") or first not in _WRAPPERS:
             if first not in ("npx", "bunx"):
                 return words
@@ -1119,20 +1251,190 @@ def _unwrap(words: list[str]) -> list[str]:
     return words
 
 
+_SQL_CLIENTS = frozenset(
+    "psql mysql mariadb sqlite3 sqlcmd duckdb clickhouse-client cqlsh snowsql cockroach pgcli mycli".split()
+)
+# Hosting, cloud and data command lines. They delete with the same few words, so a
+# new one needs only its name here.
+_HOSTS = frozenset(
+    "railway render vercel netlify wrangler fly flyctl heroku doctl koyeb northflank zeabur dokku "
+    "supabase neon neonctl pscale turso firebase atlas upstash convex gcloud az gh glab ibmcloud "
+    "linode-cli hcloud vultr-cli scw civo exo oci aliyun eksctl kubectl oc helm argocd flux velero nomad "
+    "vault consul cdk sst serverless sls sam amplify copilot eb influx confluent temporal".split()
+)  # fmt: skip
+_DELETE_WORDS = frozenset(
+    "delete destroy remove rm del purge wipe terminate uninstall delete-batch bulk-delete delete-all "
+    "bulkdelete".split()
+)
+# What the words above don't cover, looked for in the command without its quoted text.
 _CLOUD_DELETES = (
-    (("kubectl", "oc"), r"\bdelete\b"),
-    (("terraform", "tofu", "pulumi"), r"\bdestroy\b"),
+    (("railway",), r"^down\b"),
+    (("terraform", "tofu", "terragrunt"), r"(?:^| )-{0,2}destroy(?: |$)|\bworkspace delete\b"),
+    (("pulumi",), r"(?:^| )destroy(?: |$)|\bstack rm\b"),
     (("docker", "podman"), r"\bvolume (?:rm|remove|prune)\b|\bsystem prune\b|\bcompose\b.* down\b.* (?:-v|--volumes)\b"),
     (("docker-compose",), r"\bdown\b.* (?:-v|--volumes)\b"),
-    (("aws",), r"\bs3 (?:rm|rb)\b|\bs3 sync\b.*--delete|\b(?:delete|terminate|purge)-\w+"),
-    (("gcloud", "az", "wrangler", "vercel", "netlify", "fly", "flyctl", "heroku", "gh", "doctl"),
-     r"\b(?:delete|destroy|rm|remove|pg:reset)\b"),
-    (("gsutil",), r"\b(?:rm|rb)\b"),
-    (("helm",), r"\b(?:uninstall|delete)\b"),
+    (("aws",), r"\bs3 (?:rm|rb)\b|\bs3 sync\b.*--delete"),
+    (("heroku",), r"\bpg:reset\b"),
+    (("firebase",), r"\bhosting:disable\b"),
+    (("convex",), r"\bimport\b.* --replace(?:-all)?\b"),
+    (("nomad",), r"\bstop\b.* -purge\b"),
+    (("ibmcloud",), r"\b[\w-]+-delete\b"),
+    (("b2",), r"^(?:delete-|rm\b)|\bbucket delete\b"),
+    (("gsutil", "mc", "s3cmd", "s5cmd", "bq"), r"(?:^| )(?:rm|rb|del)(?: |$)"),
+    (("azcopy",), r"^(?:rm|remove)\b"),
+    (("restic",), r"(?:^| )(?:forget|prune)(?: |$)"),
     (("rsync",), r"--delete"),
     (("git",), r"\bclean\b(?!.* -\w*n).* -\w*f|\breset\b.*--hard"),
     (("rclone",), r"\b(?:delete|purge|deletefile)\b"),
 )  # fmt: skip
+_CLOUD_CMDLET = re.compile(r"remove-(?:az|gc|s3|rds|ec2|ddb|efs|cfn|eks)\w+")
+
+
+def _cloud_delete(program: str, args: list[str]) -> bool:
+    """Whether a cloud or hosting command line deletes something. Whole words only, so a
+    title that says "remove" or a service named ``delete-me`` is not a delete."""
+    if _CLOUD_CMDLET.fullmatch(program):
+        return True
+    words = [a for a in args if a and not re.search(r"\s", a)]
+    if program in _HOSTS:
+        for word in words:
+            last = word.lower().rsplit(":", 1)[-1]  # apps:destroy, functions:secrets:destroy
+            if last in _DELETE_WORDS and not re.search(r"[/=]", word) and word[0] != "-":
+                return True
+    if program == "aws":
+        for before, word in zip(["", *words], words, strict=False):
+            value = before.startswith("--") and "=" not in before and before[:5] != "--no-"
+            if re.match(r"(?:delete|terminate|purge)-\w", word) and (
+                not value or before == "--debug"
+            ):
+                return True
+    line = " ".join(words)
+    return any(program in names and re.search(p, line) for names, p in _CLOUD_DELETES)
+
+
+_FRAMEWORK_RESETS = (
+    (("rails", "rake"), r"\bdb:(?:drop|reset|purge|truncate_all|migrate:reset)\b"),
+    (("php",), r"\bartisan (?:migrate:(?:fresh|refresh|reset)|db:wipe)\b"),
+    (("sequelize",), r"\bdb:(?:drop|migrate:undo:all)\b"),
+    (("typeorm", "typeorm-ts-node-commonjs", "typeorm-ts-node-esm"), r"\bschema:drop\b"),
+    (("prisma",), r"\bmigrate reset\b|--force-reset\b|--accept-data-loss\b"),
+    (("drizzle-kit",), r"\bpush\b.* --force\b"),
+    (("alembic",), r"\bdowngrade base\b"),
+    (("flyway",), r"(?:^| )clean(?: |$)"),
+    (("liquibase",), r"\bdrop-?all\b"),
+    (("mix",), r"^ecto\.(?:drop|reset)\b"),
+    (("mysqladmin",), r"(?:^| )drop(?: |$)"),
+)
+
+
+def _framework_reset(program: str, args: list[str]) -> bool:
+    """Whether a framework's own command empties or drops the database."""
+    line = " ".join(a for a in args if not re.search(r"\s", a))
+    if _PY.match(program):
+        return bool(re.search(r"(?:^|[ /\\])manage\.py (?:flush|reset_db)\b", line))
+    return any(program in names and re.search(p, line, re.I) for names, p in _FRAMEWORK_RESETS)
+
+
+_SSH_VALUES = frozenset("-b -c -D -E -e -F -I -i -J -L -l -m -O -o -p -Q -R -S -W -w".split())
+_EXEC_VALUES = frozenset(
+    "-e --env --env-file -u --user -w --workdir --detach-keys --index -n --namespace -c --container "
+    "-a --app -r --remote -s --size --type --service --environment -p --project -i --identity-file "
+    "-d --deployment-instance --context --kubeconfig".split()
+)
+
+
+def _sent_command(program: str, args: list[str]) -> str | None:
+    """The command another machine or container is asked to run, or None."""
+
+    def after(rest: list[str], values: frozenset[str]) -> list[str]:
+        while rest and rest[0].startswith("-"):
+            if rest[0] == "--":
+                return rest[1:]
+            rest = rest[2:] if rest[0] in values else rest[1:]
+        return rest
+
+    def joined(rest: list[str]) -> str | None:
+        if not rest:
+            return None
+        return rest[0] if len(rest) == 1 else " ".join(shlex.quote(w) for w in rest)
+
+    if program == "ssh":
+        rest = after(args, _SSH_VALUES)
+        return " ".join(after(rest[1:], _SSH_VALUES)) if rest else None
+    if program in ("docker", "podman", "docker-compose", "kubectl", "oc") and "exec" in args[:6]:
+        rest = after(args[args.index("exec") + 1 :], _EXEC_VALUES)
+        rest = after(rest[1:], _EXEC_VALUES if program in ("kubectl", "oc") else frozenset())
+        return joined(rest)
+    if program == "heroku" and args[:1] and args[0] in ("run", "run:detached"):
+        return joined(after(args[1:], _EXEC_VALUES))
+    if program == "railway" and args[:1] == ["ssh"]:
+        return joined(after(args[1:], _EXEC_VALUES))
+    if program in ("fly", "flyctl", "gcloud") and "ssh" in args[:4]:
+        for i, a in enumerate(args):
+            if a in ("-C", "--command") and i + 1 < len(args):
+                return args[i + 1]
+            if a.startswith("--command="):
+                return a[10:]
+    return None
+
+
+# ─── deletes sent straight to a web API ──────────────────────────────────
+
+_LOCAL_HOST = re.compile(
+    r"localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|::1|host\.docker\.internal|[\w.-]+\.(?:localhost|test|local)"
+)
+
+
+def _local(url: str) -> bool:
+    """Whether an address is the machine's own, as when a test calls its own server."""
+    if re.match(r":\d", url):  # httpie writes :3000/x
+        return True
+    try:
+        host = urlsplit(url if "://" in url else "//" + url).hostname
+    except ValueError:
+        return False
+    return bool(host and _LOCAL_HOST.fullmatch(host))
+
+
+# A GraphQL request that deletes: Railway's volumeDelete(...), GitHub's deleteRef(...).
+_API_DELETE = re.compile(
+    r"\b(?:[a-z]\w{0,60}?(?:Delete|Destroy|Purge|Wipe)\w{0,60}|"
+    r"(?:delete|destroy|purge|wipe)[A-Z_]\w{0,60}|deploymentRemove)\s{0,9}[({]"
+)
+
+
+def _api_deletes(text: str) -> Iterator[int]:
+    """Where a GraphQL mutation deletes something: a deleting field soon after ``mutation``."""
+    if "mutation" in text:
+        for match in _API_DELETE.finditer(text):
+            if re.search(r"\bmutation\b", text[max(0, match.start() - 600) : match.start()]):
+                yield match.start()
+
+
+_WEB_CLIENTS = frozenset(
+    "curl curlie wget http https xh xhs gh iwr irm invoke-webrequest invoke-restmethod".split()
+)
+
+
+def _web_delete(program: str, args: list[str], stdin: str | None) -> bool:
+    if program not in _WEB_CLIENTS:
+        return False
+    urls = [a for a in args if "://" in a and " " not in a and "{" not in a] or [
+        a for a in args if not a.startswith("-") and _local(a)
+    ]
+    if urls and all(_local(u) for u in urls):
+        return False  # a test against the machine's own server
+    if any(True for a in (*args, stdin or "") for _ in _api_deletes(a)):
+        return True
+    for i, a in enumerate(args):
+        after = args[i + 1].lower() if i + 1 < len(args) else ""
+        if re.fullmatch(r"-[A-Za-z]*X|--request|--method|-method:?", a, re.I) and after == "delete":
+            return True
+        if re.fullmatch(r"(?:-[A-Za-z]*X=?|--request=|--method=|-method:)delete", a, re.I):
+            return True
+    if program in ("http", "https", "xh", "xhs"):
+        return next((a for a in args if not a.startswith("-")), "") == "DELETE"
+    return False
 
 
 def _shell_delete(program: str, args: list[str], command: _Command) -> tuple[str, str] | None:
@@ -1166,13 +1468,14 @@ def _shell_delete(program: str, args: list[str], command: _Command) -> tuple[str
         return "deletes", "a database wipe"
     if program in ("mongosh", "mongo") and re.search(r"drop(?:Database|\s*\()|deleteMany", line):
         return "deletes", "a database wipe"
-    if program in ("prisma", "supabase") and re.search(r"\breset\b|--force-reset", line):
+    if program == "supabase" and re.search(r"\breset\b", line):
         return "deletes", "a database wipe"
     if program == "crontab" and "-r" in args:
         return "deletes", "scheduled jobs"
-    for programs, pattern in _CLOUD_DELETES:
-        if program in programs and re.search(pattern, " " + line):
-            return "deletes", "saved work" if program == "git" else "a cloud or container delete"
+    if _web_delete(program, args, command.stdin):
+        return "deletes", "a delete request"
+    if _cloud_delete(program, args):
+        return "deletes", "saved work" if program == "git" else "a cloud or container delete"
     return None
 
 
@@ -1182,8 +1485,6 @@ _PY_DELETES = {
     "os": {"remove", "unlink", "rmdir", "removedirs"},
     "shutil": {"rmtree"},
     "send2trash": {"send2trash"},
-    "requests": {"delete"},
-    "httpx": {"delete"},
 }
 _PY_RUNS = {
     "os": {"system", "popen"},
@@ -1199,7 +1500,15 @@ _PY_RUNS = {
 }
 _PY_METHODS = {
     "delete_object", "delete_objects", "delete_bucket", "delete_db_instance", "delete_table", "delete_stack",
+    "delete_db_cluster", "delete_db_snapshot", "delete_db_cluster_snapshot", "delete_volume", "delete_snapshot",
+    "delete_file_system", "delete_cache_cluster", "delete_hosted_zone",
     "terminate_instances", "drop_collection", "drop_database", "delete_blob", "delete_container",
+}  # fmt: skip
+
+
+_PY_WEB_CLIENTS = {
+    ("requests", "Session"), ("requests", "session"), ("httpx", "Client"), ("httpx", "AsyncClient"),
+    ("aiohttp", "ClientSession"),
 }  # fmt: skip
 
 
@@ -1234,6 +1543,8 @@ class _Python:
                 isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value
             ):
                 self.values.setdefault(node.target.id, []).append(node.value)
+            elif isinstance(node, ast.withitem) and isinstance(node.optional_vars, ast.Name):
+                self.values.setdefault(node.optional_vars.id, []).append(node.context_expr)
             elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
                 for each in ast.walk(node.target):
                     if isinstance(each, ast.Name):
@@ -1258,6 +1569,8 @@ class _Python:
             elif isinstance(node, ast.Constant) and isinstance(node.value, str):
                 if _SQL_START.match(node.value) and _SQL_WIPE.search(node.value):
                     self.scan.add("deletes", self.name, node.lineno, "a database wipe")
+                elif next(_api_deletes(node.value), None) is not None:
+                    self.scan.add("deletes", self.name, node.lineno, "a delete request")
 
     def follow(self, module: str, level: int) -> None:
         base = module.replace(".", "/")
@@ -1299,9 +1612,45 @@ class _Python:
                 return "?", node.attr
         return None
 
+    def web_delete(self, node: ast.Call, known: tuple[str, str] | None) -> bool | None:
+        """Whether a call sends a delete to a web address: None when it isn't a web call,
+        False when the address is this machine's own."""
+        name = known[1] if known else getattr(node.func, "attr", getattr(node.func, "id", ""))
+        module = known[0] if known else ""
+        owner = node.func.value if isinstance(node.func, ast.Attribute) else None
+        client = module in ("requests", "httpx")
+        if isinstance(owner, ast.Name) and not client:
+            made = [v for v in self.values.get(owner.id, []) if isinstance(v, ast.Call)]
+            client = any(self.function(v.func) in _PY_WEB_CLIENTS for v in made)
+        elif isinstance(owner, ast.Call):
+            client = self.function(owner.func) in _PY_WEB_CLIENTS
+        given = {k.arg: k.value for k in node.keywords}
+        method = given.get("method")
+        address = given.get("url")
+        if name == "delete":
+            address = address or (node.args[0] if node.args else None)
+        elif name in ("request", "Request"):
+            method = method or (node.args[0] if name == "request" and node.args else None)
+            if (self.text(method) if method else "" or "") not in ("DELETE", "delete"):
+                return None
+            at = 0 if name == "Request" or "method" in given else 1
+            address = address or (node.args[at] if len(node.args) > at else None)
+            client = client or name == "Request"
+        else:
+            return None
+        url = (self.text(address) if address is not None else None) or ""
+        if "://" in url:
+            return not _local(url)
+        return True if client else None
+
     def call(self, node: ast.Call) -> None:
         add, line = self.scan.add, node.lineno
         known = self.function(node.func)
+        sent = self.web_delete(node, known)
+        if sent is not None:
+            if sent:
+                add("deletes", self.name, line, "a delete request")
+            return
         bare = node.func.id if isinstance(node.func, ast.Name) else ""
         method = node.func.attr if isinstance(node.func, ast.Attribute) else ""
         if known:
@@ -1310,12 +1659,7 @@ class _Python:
                 add("hidden_code", self.name, line, "code put together while it runs")
             elif name in _PY_DELETES.get(module, set()):
                 if not (node.args and self.build_output(node.args[0])):
-                    add(
-                        "deletes",
-                        self.name,
-                        line,
-                        "a file delete" if module != "requests" else "a delete request",
-                    )
+                    add("deletes", self.name, line, "a file delete")
                 return
             elif name in _PY_RUNS.get(module, set()):
                 self.shell(node)

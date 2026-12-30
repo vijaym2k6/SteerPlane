@@ -76,8 +76,15 @@ def test_patch_gives_file_names_not_contents():
     assert ah.extract_arguments("Bash", shell) == [".env", "src/app.py"]
 
 
+def test_long_commands_and_big_patches_are_sent_whole():
+    long = "echo " + "y" * 100_000 + "; rm -rf /"
+    assert ah.extract_arguments("Bash", {"command": long}) == [long]
+    patch = "*** Begin Patch\n" + "".join(f"*** Update File: f{n}.py\n" for n in range(60))
+    assert len(ah.extract_arguments("apply_patch", {"command": patch})) == 60
+
+
 def test_arguments_are_capped():
-    args = ah.extract_arguments("x", {"command": "y" * 5000, "path": ["p"] * 3})
+    args = ah.extract_arguments("x", {"command": "y" * 500_000, "path": ["p"] * 3})
     assert len(args[0]) == ah._ARG_CAP
     assert args[1:] == ["p"]  # duplicates dropped
 

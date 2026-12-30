@@ -1,6 +1,6 @@
 # SteerPlane Documentation
 
-Welcome to the SteerPlane v1.6.3 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
+Welcome to the SteerPlane v1.6.4 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
 
 ## Documentation Pages
 
@@ -28,6 +28,15 @@ Welcome to the SteerPlane v1.6.3 documentation. **The safety layer for the AGI e
                                          │   Dashboard   │
                                          └───────────────┘
 ```
+
+## What's New in v1.6.4
+
+- **The script check finds many more deletes:** Railway, Render, Supabase, Neon, PlanetScale, Firebase and others,
+  delete requests sent straight to a web API, framework database resets, and commands behind `railway run`, `ssh` or `docker exec`.
+- **Fewer false alarms:** a pull request title that says "remove" no longer asks.
+- **"Ask me first" holds in every Claude Code mode.** In bypass permissions, auto and plan mode Claude Code asks nobody
+  about file changes, so one that needs your OK is refused there, with the reason.
+- **Long commands are checked to the end**, and every file of a big patch, for Codex, Cursor and the other coding agents.
 
 ## What's New in v1.6.3
 

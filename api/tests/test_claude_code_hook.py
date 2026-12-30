@@ -248,3 +248,24 @@ def test_a_run_stopped_for_another_reason_stays_stopped(env):
     env.db.commit()
     out = _hook(env, _tool())
     assert _verdict(out) == "deny" and "Loop detected" in str(out)
+
+
+@pytest.mark.parametrize("mode", ["bypassPermissions", "auto", "plan"])
+def test_an_ask_nobody_would_see_is_a_refusal(env, mode):
+    """Claude Code makes its own file changes in these modes without asking (seen in 2.1.358)."""
+    env.policy("claude-code-safety", require_approval=["Bash(*rm *)", "Bash(git push*)", "Write"])
+
+    def go(command, mode, tool="Bash"):
+        given = {"command": command} if tool == "Bash" else {"file_path": command}
+        return _hook(env, _tool(tool, given, permission_mode=mode))
+
+    out = go("rm a.txt", mode)
+    assert _verdict(out) == "deny"
+    said = out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "claude-code-safety" in said and "switch to the default mode" in said
+    assert env.steps()[-1].status == "blocked"
+    assert _verdict(go("/p/a.txt", mode, "Write")) == "deny"
+    assert _verdict(go("git push", mode)) == "ask"  # Claude Code does ask for this one
+    assert _verdict(go("rm a.txt", "default")) == "ask"
+    assert _verdict(go("rm a.txt", None)) == "ask"
+    assert go("ls", mode) == {}
