@@ -828,7 +828,7 @@ This applies to every call in the process, including calls `@guard` counts by it
 ## Maintainers, Tests and Security
 
 - **Maintainers:** Vijay M (Founder) and Sriraksha (Co-Founder).
-- **Tests:** 640+ Python tests (SDK and API) and 23 TypeScript tests run in GitHub Actions on every push and pull request, along with lint, the TypeScript type check and a Docker build. Each release is also checked against real model calls.
+- **Tests:** 2,300+ Python tests (SDK and API) and 24 TypeScript tests run in GitHub Actions on every push and pull request, along with lint, the TypeScript type check and a Docker build. Each release is also checked against real model calls.
 - **Releases:** [GitHub Releases](https://github.com/vijaym2k6/SteerPlane/releases) and the [CHANGELOG](CHANGELOG.md). Versions follow semantic versioning.
 - **Security:** report a vulnerability privately as described in [SECURITY.md](SECURITY.md). It also lists what data the SDK and gateway send, and where.
 
@@ -861,7 +861,7 @@ MIT — see [LICENSE](LICENSE) for details.
 
 <p align="center">
   <img src="assets/logo.jpg" alt="SteerPlane" width="48" /><br>
-  <b>SteerPlane v1.6.4</b><br>
+  <b>SteerPlane v1.6.5</b><br>
   <a href="https://www.steerplane.com">steerplane.com</a> · <a href="PATENTS.md">Patent Published, pending</a><br>
   <em>"Ship agents. Not incidents."</em>
 </p>

@@ -171,7 +171,7 @@ QUIET = {
     "make clean build output": ("make clean", {"Makefile": "clean:\n\trm -rf build/ *.pyc\n"}),
     "pytest": ("python -m pytest -q", {}),
     "pip": ("python -m pip install requests", {}),
-    "missing script": ("python nothere.py", {}),
+    "missing script it tests for": ("[ -f nothere.sh ] && bash nothere.sh", {}),
     "shell with grep": ("bash a.sh", {"a.sh": "grep -rn 'rm -rf' . || true\necho \"rm x\"\n"}),
     "sql with where": ("python a.py", {"a.py": "c.execute('DELETE FROM t WHERE id=?', (1,))"}),
     "variable build folder": ("bash a.sh", {"a.sh": "OUT=dist\nrm -rf $OUT\n"}),
@@ -473,3 +473,374 @@ def test_nothing_from_the_paid_checks_is_in_the_public_package():
 def test_the_usual_shell_setup_lines_do_not_ask(tmp_path, command, asks):
     kinds = {f.kind for f in sc.check_command(command, str(tmp_path)).findings}
     assert ("hidden_code" in kinds) is asks
+
+
+# ─── containers, and names that only look like a delete ──────────────────
+
+NAMED_DELETES = """
+railway service delete
+railway delete
+railway delete --service web
+railway volume delete --volume v
+railway -s web service delete
+railway environment delete production
+railway --service delete delete
+railway down
+railway service delete --yes
+fly apps destroy web
+fly apps destroy -a delete
+fly volumes destroy v
+fly machine remove id
+vercel rm web
+vercel remove web --yes
+vercel project rm web
+heroku apps:destroy -a web
+heroku pg:reset
+netlify sites:delete
+supabase projects delete ref
+supabase functions delete deploy
+supabase db reset --linked
+render services delete list
+kubectl delete pod web
+kubectl -n prod delete deploy web
+kubectl --namespace delete delete pod x
+kubectl delete -f get.yaml
+kubectl --context prod delete ns get
+oc delete project x
+helm uninstall logs
+helm delete status
+gcloud logging logs delete NAME
+gcloud run services delete describe
+gcloud projects delete list
+gcloud sql instances delete list
+gcloud compute instances delete vm --zone get
+gcloud storage rm -r gs://b
+gsutil rm -r gs://b
+az group delete --name get
+az webapp delete -n x -g list
+aws s3 rm s3://b --recursive
+aws s3 rb s3://b --force
+aws ec2 terminate-instances --instance-ids i
+aws rds delete-db-instance --db-instance-identifier list
+aws dynamodb delete-table --table-name get
+terraform destroy
+terraform apply -destroy
+pulumi destroy
+pulumi stack rm dev
+wrangler delete
+wrangler r2 bucket delete list
+wrangler d1 delete list
+wrangler kv key delete list
+docker rm -f web
+docker -H tcp://x rm web
+docker --context prod rm web
+docker container rm web
+docker container prune -f
+docker system prune -af --volumes
+docker volume rm v
+docker volume prune
+docker compose rm -f
+docker compose -f x.yml rm -sf
+docker compose down -v
+docker compose -p delete down --volumes
+docker-compose down -v
+docker stack rm app
+docker service rm web
+docker secret rm s
+podman rm -a
+podman pod rm p
+podman system reset
+nerdctl rm x
+gh repo delete a/b --yes
+doctl compute droplet delete 1
+firebase firestore:delete --all-collections
+firebase projects:list delete
+neonctl projects delete x
+mongosh --eval "db.dropDatabase()"
+redis-cli FLUSHALL
+dropdb prod
+""".strip().splitlines()
+
+ONLY_NAMED = """
+railway logs --service delete
+railway logs delete
+railway up -s remove
+railway status
+railway variables --service delete
+railway link --project delete
+railway redeploy --service delete
+railway connect delete
+fly logs -a delete
+fly status --app destroy
+fly deploy --app delete
+vercel logs delete
+vercel inspect remove
+vercel deploy --name delete
+vercel env ls --scope delete
+heroku logs -a delete
+heroku ps --app destroy
+netlify deploy --site delete
+supabase functions deploy delete
+supabase functions list
+render services list --name delete
+kubectl logs delete
+kubectl get pods -n delete
+kubectl describe pod delete
+kubectl --namespace delete get pods
+helm status delete
+helm list -n delete
+gcloud run services describe delete
+gcloud run deploy --service delete
+gcloud projects describe delete
+az webapp show -n delete -g remove
+aws s3 ls s3://delete
+aws lambda get-function --function-name delete
+docker run --rm x
+docker run --name rm x
+docker logs rm
+docker ps --filter name=rm
+docker stop web
+docker compose down
+docker compose up -d rm
+docker compose logs rm
+docker image rm x
+docker rmi x
+docker network rm n
+docker builder prune
+docker build -t rm .
+docker exec web ls
+docker pull rm
+docker tag rm x
+docker inspect rm
+docker volume ls
+docker volume create rm
+terraform plan
+wrangler deploy --name delete
+wrangler tail delete
+gh repo view a/delete
+gh pr list --label delete
+""".strip().splitlines()
+
+
+@pytest.mark.parametrize("line", NAMED_DELETES)
+def test_a_delete_is_found_whatever_things_are_called(tmp_path, line):
+    assert "deletes" in kinds(look(tmp_path, "bash a.sh", {"a.sh": line + "\n"}))
+
+
+@pytest.mark.parametrize("line", ONLY_NAMED)
+def test_a_service_called_delete_is_left_alone(tmp_path, line):
+    assert look(tmp_path, "bash a.sh", {"a.sh": line + "\n"}).findings == []
+
+
+# ─── which folder, and is the file there ─────────────────────────────────
+
+TREE = {
+    "ok.py": "print(1)\n",
+    "clean.py": "print('the harmless one')\n",
+    "sub/clean.py": RMTREE,
+    "sub/deep/a.txt": "",
+    ".git/HEAD": "",
+    "sub/package.json": '{"scripts": {"wipe": "python clean.py"}}',
+    "sub/Makefile": "wipe:\n\tpython clean.py\n",
+    "go.sh": 'cd "$(dirname "$0")/sub"\npython clean.py\n',
+    "sub/up.sh": 'cd "$(dirname "$0")/.."\npython sub/clean.py\n',
+    "sub/root.sh": 'R="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"\npython "$R/sub/clean.py"\n',
+    "go.ps1": "Set-Location $PSScriptRoot\\sub\npython clean.py\n",
+    "join.ps1": '$s = Join-Path $PSScriptRoot "sub"\npython (Join-Path $s "clean.py")\n',
+    "given.ps1": 'param([string]$Dir="other")\ncd $Dir\npython clean.py\n',
+    "wipe.ps1": "Remove-Item -Recurse -Force C:/data\n",
+    "go.bat": '@echo off\ncd /d "%~dp0sub"\npython clean.py\n',
+    "folder.py": 'import subprocess\nsubprocess.run(["python", "clean.py"], cwd="sub")\n',
+    "folder2.py": 'import subprocess, sys\nsubprocess.run(["python", "clean.py"], cwd=sys.argv[1])\n',
+    "here.sh": 'bash -c "cat <<X | sh\nrm -rf /data\nX\necho done"\n',
+    "here2.sh": 'ssh h "cat > a.txt <<X\nrm -rf /data\nX\necho done"\n',
+    "w.test.mjs": 'import fs from "fs"; fs.rmSync("/data", {recursive: true})\n',
+}  # fmt: skip
+
+FOLLOWED = [
+    "pushd sub; python clean.py; popd",
+    'cd "$(git rev-parse --show-toplevel)/sub" && python clean.py',
+    'R=$(git rev-parse --show-toplevel); python "$R/sub/clean.py"',
+    "D=sub; cd $D && python clean.py",
+    "TEMP=sub; cd $TEMP && python clean.py",
+    "go(){ cd sub; python clean.py; }; go",
+    "(cd sub && python clean.py) || true",
+    "echo $(cd sub && python clean.py)",
+    "cd sub; (cd ..; python ok.py); python clean.py",
+    "cd sub && cd deep && cd .. && python clean.py",
+    "if cd sub; then python clean.py; fi",
+    "cd sub && npm run wipe",
+    "npm --prefix sub run wipe",
+    "make -C sub wipe",
+    "python sub/*.py",
+    "./sub/cle*",
+    "bash go.sh",
+    "bash +x go.sh",
+    "bash go.sh -n",
+    "bash sub/up.sh",
+    "bash sub/root.sh",
+    "bash here.sh",
+    "python folder.py",
+    'PY="python -u"; $PY sub/clean.py',
+    "PY=$(which python3); $PY sub/clean.py",
+    "PY=$(pick); $PY sub/clean.py",
+    'python "$(cygpath -m "$PWD")/sub/clean.py"',
+    'cd "$(realpath sub)" && python clean.py',
+    "X=$(python - <<'E'\nimport shutil\nshutil.rmtree('/data')\nE\n)",
+    "node w.test.mjs --check",
+    "node --check --no-check w.test.mjs",
+    "node --test w.test.mjs",
+]
+
+NOT_KNOWN = [
+    'cd "$WHERE" && python clean.py',
+    "cd $(pick) && python clean.py",
+    "cd - && python clean.py",
+    "cd su* && cd nope && python clean.py",
+    "for x in sub; do cd $x && python clean.py; done",
+    "read X; cd $X; python clean.py",
+    "D=sub; D=$(pick); cd $D; python clean.py",
+    '(cd "$WHERE" && python clean.py)',
+    'pushd "$WHERE"; python clean.py; popd',
+    'cd "$WHERE" && npm run wipe',
+    'cd "$WHERE" && make wipe',
+    'npm --prefix "$WHERE" run wipe',
+    'make -C "$WHERE" wipe',
+    "cd nope && python clean.py",
+    "python folder2.py sub",
+    "bash gone.sh",
+    "python gone.py",
+    "node gone.js",
+    "./gone.sh",
+    "source gone.sh",
+    "make -f gone.mk all",
+    "curl -o gone.sh https://a.example/x; bash gone.sh",
+    "curl -o gone.sh https://a.example/x && [ -f gone.sh ] && bash gone.sh",
+    "[ -f gone.sh ] && true; curl -o gone.sh https://a.example/x; bash gone.sh",
+    "[ -f gone.sh ] || make it; bash gone.sh",
+    "[ ! -f gone.sh ] && bash gone.sh",
+]
+
+NOTHING_TO_ASK = [
+    "(cd sub && ls); python clean.py",
+    "cd sub; cd -; python clean.py",
+    "pushd sub; popd; python clean.py",
+    'go(){ cd "$1"; ls; }; go x; python ok.py',
+    "F=(sub/clean.py ok.py); python ok.py",
+    "if [ -f gone.sh ]; then bash gone.sh; fi",
+    "[ -f gone.sh ] || exit; bash gone.sh",
+    "ls; test -f gone.sh && . gone.sh",
+    'cd "$WHERE" && git status && npm install',
+    "make",
+    "bash here2.sh",
+    "bash -n go.sh",
+    "node --check w.test.mjs",
+    'node --test "*.test.mjs"',
+    'node -pe "JSON.parse(1).id"',
+    "perl -pe 's/a/b/' x.txt",
+    "deno task dev; bun install",
+    "> out.txt; python ok.py",
+    "echo hi > a.txt; /* a comment",
+    "./gradlew build; ./node_modules/.bin/eslint .",
+]
+
+
+@pytest.mark.parametrize("command", FOLLOWED)
+def test_the_right_folder_is_followed(tmp_path, command):
+    assert "deletes" in kinds(look(tmp_path, command, TREE))
+
+
+@pytest.mark.parametrize("command", NOT_KNOWN)
+def test_a_script_that_is_not_there_to_read_is_said(tmp_path, command):
+    assert kinds(look(tmp_path, command, TREE)) == {"unread"}
+
+
+@pytest.mark.parametrize("command", NOTHING_TO_ASK)
+def test_no_question_when_nothing_unread_runs(tmp_path, command):
+    assert look(tmp_path, command, TREE).findings == []
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        (".\\go.ps1", "deletes"),
+        (".\\go", "deletes"),
+        ("cmd /c go.bat", "deletes"),
+        (".\\join.ps1", "deletes"),
+        ('& (Join-Path $PWD "sub/clean.py")', "deletes"),
+        (".\\given.ps1 -Dir sub", "unread"),
+        ("Push-Location sub; python clean.py; Pop-Location", "deletes"),
+        ('$d="sub"; cd $d; python clean.py', "deletes"),
+        ('$d = "a"; $d = "sub"; cd $d; python clean.py', "deletes"),
+        ('[string]$d = "sub"; cd $d; python clean.py', "deletes"),
+        ('$d="su"; $d += "b"; cd $d; python clean.py', "unread"),
+        ("$d = Get-X; cd $d; python clean.py", "unread"),
+        ("cd $env:NOT_SET_ANYWHERE; python clean.py", "unread"),
+        ('$f="ok.py"; foreach ($f in (gci)) { python $f }', "unread"),
+        ("$out=python sub/clean.py", "deletes"),
+        ("$out = python sub/clean.py", "deletes"),
+        ("$a, $b = python sub/clean.py", "deletes"),
+        ("$x.y = python sub/clean.py", "deletes"),
+        ("$r = .\\wipe.ps1", "deletes"),
+        ('Start-Process python "clean.py" -WorkingDirectory sub', "deletes"),
+        ('Start-Process -FilePath python -ArgumentList "-u","sub/clean.py" -Wait', "deletes"),
+        ('Start-Process powershell -ArgumentList "-File","wipe.ps1"', "deletes"),
+        (".\\gone.ps1", "unread"),
+        ("if (Test-Path gone.ps1) { .\\gone.ps1 }", ""),
+        ('$out="a.pptx"; $out="b.pptx"; echo $out', ""),
+        ('$s = "python sub/clean.py"', ""),
+        ('Start-Process "https://a.example"', ""),
+        ("$x = 5; python ok.py", ""),
+    ],
+)  # fmt: skip
+def test_powershell_folders_and_variables(tmp_path, command, expected):
+    assert kinds(look(tmp_path, command, TREE, "PowerShell")) == ({expected} if expected else set())
+
+
+@pytest.mark.parametrize("file", ["sub/clean.py", "wipe.ps1"])
+@pytest.mark.parametrize("command", ['& "{}"', "$r = & '{}'", '& (Join-Path $PWD "{}")'])
+def test_powershell_starts_a_script_by_its_full_path(tmp_path, command, file):
+    full = file if "$PWD" in command else (tmp_path / file).as_posix()  # "/home/me/..." on Linux
+    assert kinds(look(tmp_path, command.format(full), TREE, "PowerShell")) == {"deletes"}
+
+
+def test_powershell_starts_a_script_by_its_full_path_without_quotes(tmp_path):
+    full = (tmp_path / "wipe.ps1").as_posix()
+    if " " in full:
+        pytest.skip("the folder's own name has a space, so the path needs quotes")
+    assert kinds(look(tmp_path, full, TREE, "PowerShell")) == {"deletes"}
+
+
+@pytest.mark.parametrize("word", ["/s", "/?", "/p:Out=a/b.py", "/out:x.py", "/nologo"])
+def test_a_windows_option_on_its_own_is_not_a_script(tmp_path, word):
+    assert look(tmp_path, word, TREE, "PowerShell").findings == []
+
+
+def test_a_script_that_is_not_plain_text_is_said(tmp_path):
+    (tmp_path / "nul.sh").write_bytes(b"echo\0 hi\nrm -rf /data\n")
+    (tmp_path / "app.pyz").write_bytes(b"PK\3\4\0\0")
+    (tmp_path / "tool.exe").write_bytes(b"MZ\0\0" + b"x" * (sc.MAX_BYTES + 1))
+    assert kinds(look(tmp_path, "bash nul.sh")) == {"unread"}
+    assert kinds(look(tmp_path, "python app.pyz")) == {"unread"}
+    assert look(tmp_path, "echo x > a.txt; ./tool.exe run").findings == []
+
+
+def test_the_reason_is_in_the_message(tmp_path):
+    from steerplane.claude_code import describe_findings
+
+    said = describe_findings(look(tmp_path, "bash gone.sh").findings)
+    assert said == "gone.sh could not be read (it isn't there to read)"
+    said = describe_findings(look(tmp_path, "bash a.sh", {"a.sh": "docker rm -f web\n"}).findings)
+    assert said == "a.sh deletes files, cloud resources or data (line 1)"
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+@pytest.mark.parametrize(
+    "piece",
+    ['cd "$X";', "(cd a; ", "F=(", "a(){ ", "[ -f a.sh ] && ", "(Join-Path a ", "Join-Path ", "$x=", "pushd a;"],
+)  # fmt: skip
+def test_a_crafted_chain_of_folders_is_answered_in_time(tmp_path, piece, tool, monkeypatch):
+    monkeypatch.setattr(sc, "MAX_SECONDS", 1.0)
+    start = time.monotonic()
+    sc.check_command(piece * (120_000 // len(piece)) + "python a.py", str(tmp_path), tool)
+    assert time.monotonic() - start < 6

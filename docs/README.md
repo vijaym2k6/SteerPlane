@@ -1,6 +1,6 @@
 # SteerPlane Documentation
 
-Welcome to the SteerPlane v1.6.4 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
+Welcome to the SteerPlane v1.6.5 documentation. **The safety layer for the AGI era.** Runtime guardrails for autonomous AI agents. SteerPlane provides safety guardrails, cost control, loop detection, SSE streaming enforcement, and full observability.
 
 ## Documentation Pages
 
@@ -28,6 +28,15 @@ Welcome to the SteerPlane v1.6.4 documentation. **The safety layer for the AGI e
                                          │   Dashboard   │
                                          └───────────────┘
 ```
+
+## What's New in v1.6.5
+
+- **Removing a container is a delete too:** `docker rm`, `docker container prune`, `docker compose rm`, and the same in
+  Podman and nerdctl. Images, networks and `docker compose down` without `-v` still pass.
+- **A script that isn't there to read asks first**, and so does one in a folder that is only worked out while the command runs
+  (`cd "$DIR" && python clean.py`). Before, both went through without a word. The question says why.
+- **A service that is called "delete" no longer asks:** `railway logs --service delete`, `kubectl get pods -n delete`.
+- **The right folder is followed** through `cd`, `pushd`, `( ... )`, functions, `$PSScriptRoot`, `Join-Path` and `Start-Process`.
 
 ## What's New in v1.6.4
 
