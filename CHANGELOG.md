@@ -48,6 +48,8 @@ launchers by name, and let everything else through. It now judges a tool it does
   `kubectl get pods -n delete` no longer ask. `railway service delete` still does.
 - `python scripts/*.py`, `PY="python -u"; $PY clean.py`, `bash +x clean.sh` and `python app.pyz` are read,
   or asked about when they can't be.
+- **PowerShell on Mac and Linux:** a script started by its full path (`& /home/me/clean.ps1`) is read. It was
+  taken for a Windows option and skipped.
 - `node --check`, `bash -n` and `php -l` run nothing, so they no longer ask.
 - `terraform plan -destroy`, `helm history delete`, `kubectl auth can-i delete`, a "drop table" in an SQL
   comment, and removing what the script made with `mktemp` no longer ask.

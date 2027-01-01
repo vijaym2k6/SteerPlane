@@ -797,6 +797,25 @@ def test_powershell_folders_and_variables(tmp_path, command, expected):
     assert kinds(look(tmp_path, command, TREE, "PowerShell")) == ({expected} if expected else set())
 
 
+@pytest.mark.parametrize("file", ["sub/clean.py", "wipe.ps1"])
+@pytest.mark.parametrize("command", ['& "{}"', "$r = & '{}'", '& (Join-Path $PWD "{}")'])
+def test_powershell_starts_a_script_by_its_full_path(tmp_path, command, file):
+    full = file if "$PWD" in command else (tmp_path / file).as_posix()  # "/home/me/..." on Linux
+    assert kinds(look(tmp_path, command.format(full), TREE, "PowerShell")) == {"deletes"}
+
+
+def test_powershell_starts_a_script_by_its_full_path_without_quotes(tmp_path):
+    full = (tmp_path / "wipe.ps1").as_posix()
+    if " " in full:
+        pytest.skip("the folder's own name has a space, so the path needs quotes")
+    assert kinds(look(tmp_path, full, TREE, "PowerShell")) == {"deletes"}
+
+
+@pytest.mark.parametrize("word", ["/s", "/?", "/p:Out=a/b.py", "/out:x.py", "/nologo"])
+def test_a_windows_option_on_its_own_is_not_a_script(tmp_path, word):
+    assert look(tmp_path, word, TREE, "PowerShell").findings == []
+
+
 def test_a_script_that_is_not_plain_text_is_said(tmp_path):
     (tmp_path / "nul.sh").write_bytes(b"echo\0 hi\nrm -rf /data\n")
     (tmp_path / "app.pyz").write_bytes(b"PK\3\4\0\0")

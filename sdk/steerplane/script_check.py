@@ -1019,9 +1019,10 @@ class _Scan:
             if Path(first).suffix.lower() in _LANGUAGES:
                 self.script(first, cwd, depth, asked=False)
         self._database_file(program, args, command, name, line, cwd, depth, top)
-        if windows and words[0].startswith("/"):
-            return cwd  # an option on its own
         ending = Path(words[0]).suffix.lower()
+        option = r"/[\w-]+[:=]" if ending in _LANGUAGES else r"/[\w-]+[:=]|/[^/]*$"
+        if windows and re.match(option, words[0]):
+            return cwd  # "/s" on its own; "/home/me/x.ps1" is a path on Mac and Linux
         if re.search(r"[\\/]", words[0]) or ending in _LANGUAGES:
             if windows and not ending:  # .\deploy starts deploy.ps1 or deploy.cmd
                 ways = [words[0] + e for e in (".ps1", ".cmd", ".bat")]
